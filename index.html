@@ -39,6 +39,8 @@ h1{font-family:var(--display);font-weight:700;letter-spacing:-.02em;line-height:
 .seg button:hover:not(:disabled){color:var(--ink)}
 .seg button[aria-checked="true"]{background:var(--surface2);color:var(--ink)}
 .seg button:disabled{opacity:.35;cursor:not-allowed}
+#lora{font-family:var(--mono);font-size:.8em}
+#lora[aria-pressed="true"]{background:var(--surface2);color:var(--ink)}
 .mon{position:relative;display:flex;flex-direction:column;gap:4px;--c-cpu:#3987e5;--c-gpu:#d95926;--c-ane:#199e70}  /* dataviz dark slots, validated on --surface */
 .mon .lg button{margin-left:auto;background:transparent;border:1px solid var(--line);border-radius:999px;padding:.15em .8em;color:var(--ink);cursor:pointer}
 .mon .lg button:hover{border-color:var(--muted)}
@@ -83,7 +85,15 @@ h1{font-family:var(--display);font-weight:700;letter-spacing:-.02em;line-height:
 .q-tools button:hover,.q-opt button:hover,.q-add:hover{color:var(--ink);border-color:var(--muted)}
 .q-tools{white-space:nowrap}
 .q-opts{display:flex;flex-direction:column;gap:4px;padding-left:10px;border-left:2px solid var(--line)}
-#qerr{color:#E5534B}
+#qerr,#terr{color:#E5534B}
+#tmsg{color:var(--local)}
+.teach-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.teach-row input[type=text]{flex:1;min-width:10em}
+.teach-caps{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.teach-cap{display:flex;gap:6px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:6px 8px}
+.teach-cap .btn{flex:1;justify-content:center;padding:.42em .8em;font-size:.88em}
+.teach-cap.neg .btn{background:var(--surface2);color:var(--ink)}
+.qs button:disabled{opacity:.4;cursor:not-allowed}
 #budget .over,#qcost .over{color:#E5534B}
 .gest-bars div{display:grid;grid-template-columns:9.5em 1fr 3em;gap:10px;align-items:center}
 .gest-bars i{height:10px;border-radius:4px;background:var(--surface2);overflow:hidden}
@@ -120,9 +130,26 @@ h1{font-family:var(--display);font-weight:700;letter-spacing:-.02em;line-height:
           <label class="hint">Show a box, and count it, from <input type="number" id="minp" min="50" max="99" step="5" style="width:4em" aria-label="Minimum confidence, percent"> % sure it is there</label>
         </div>
       </details>
+      <details class="qs" id="teach">
+        <summary><b>Teach d1 live</b><span class="hint" id="tsum">a LoRA trained on your camera in ~30 s</span></summary>
+        <div class="qs-body">
+          <div class="teach-row">
+            <select id="tmode" aria-label="Training mode"><option value="new_object">New thing (yes / no)</option><option value="improve_choice">Sharpen a choice</option></select>
+            <input id="tname" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. my badge, mug, logo" aria-label="What to recognise">
+            <label class="hint" id="tboxwrap"><input type="checkbox" id="tbox" checked> and where it is (box)</label>
+            <select id="tq" hidden aria-label="Question"></select><select id="tchoice" hidden aria-label="Choice to sharpen"></select>
+          </div>
+          <div class="teach-caps">
+            <div class="teach-cap"><button type="button" class="btn" id="tpos" title="Capture 1 frame with it">+ With it (0)</button><button type="button" class="q-add" id="tpos8" title="8 frames in 1.6 s: move it around">×8</button></div>
+            <div class="teach-cap neg"><button type="button" class="btn" id="tneg" title="Capture 1 frame without it (an empty hand, something else)">+ Without (0)</button><button type="button" class="q-add" id="tneg8" title="8 frames in 1.6 s, without it">×8</button></div>
+          </div>
+          <div class="ctl"><button type="button" class="btn" id="tgo" disabled>Train LoRA (~30 s)</button><button type="button" class="q-add" id="tclear">clear</button><button type="button" class="q-add" id="tsave" hidden>save to disk</button><button type="button" class="q-add" id="treset">reset</button><span class="hint" id="tmsg" role="status"></span><span class="hint" id="terr" role="status"></span></div>
+          <div class="hint">Capture at least 2 frames of each, more is better: vary its position and angle, and show other things in the frames without it. Training pauses the decisions; LoRA turns on when it is done.</div>
+        </div>
+      </details>
       <div class="gest-now" id="now"></div>
       <div id="bars"></div>
-      <div class="ctl"><div class="seg" id="be" role="radiogroup" aria-label="Backend"><button type="button" role="radio" data-b="mlx" aria-checked="true">MLX</button><button type="button" role="radio" data-b="coreai-gpu" aria-checked="false" disabled>Core AI GPU</button><button type="button" role="radio" data-b="coreai-ane" aria-checked="false" disabled>Core AI Neural Engine</button></div></div>
+      <div class="ctl"><div class="seg" id="be" role="radiogroup" aria-label="Backend"><button type="button" role="radio" data-b="mlx" aria-checked="true">MLX</button><button type="button" role="radio" data-b="coreai-gpu" aria-checked="false" disabled>Core AI GPU</button><button type="button" role="radio" data-b="coreai-ane" aria-checked="false" disabled>Core AI Neural Engine</button></div><button type="button" class="btn ghost" id="lora" aria-pressed="false" hidden>LoRA: OFF</button></div>
       <div class="facts"><span>ms per decision <b id="ms">—</b></span><span>input tokens <b id="in">—</b></span><span>tokens generated <b>0</b></span><span>decisions/s <b id="rate">—</b></span></div>
       <div class="ctl"><button type="button" id="go" class="btn">Start camera</button><button type="button" id="file" class="btn ghost">Load video</button><input type="file" id="pick" accept="video/*" hidden><a class="btn ghost" href="https://huggingface.co/LiquidAI/d1-2B" target="_blank" rel="noopener">d1-2B <span aria-hidden="true">↗</span></a><a class="btn ghost" href="https://github.com/Blaizzy/mlx-vlm" target="_blank" rel="noopener">mlx-vlm <span aria-hidden="true">↗</span></a><span class="hint" id="state">LiquidAI/d1-2B-MLX-8bit · mlx-vlm</span></div>
     </div>
@@ -133,16 +160,25 @@ const $ = s => document.querySelector(s);
 // Display labels for known answer keys (the default questions' options); any other key shows as it is, humanised.
 const LABELS = {thumbs_up:'👍 Thumbs up', thumbs_down:'👎 Thumbs down', ok:'👌 OK', peace:'✌️ Peace / Victory', open_palm:'✋ Open palm',
   pointing:'☝️ Pointing', fist:'✊ Fist', none:'· No gesture', smile:'🙂 Smile', sad:'🙁 Sad', surprised:'😮 Surprised', neutral:'😐 Neutral'};
-const S = {on:false, stream:null, url:null, src:null, run:0, backend:'mlx'};
+const S = {on:false, stream:null, url:null, src:null, run:0, backend:'mlx', adapter:false, adapterAvail:false, adapterName:'', rateReset:false};
 const NAMES = {'mlx':'MLX', 'coreai-gpu':'Core AI GPU', 'coreai-ane':'Core AI Neural Engine'};
 const human = k => k.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 const pct = p => Math.round(p * 100) + '%';
 const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 document.querySelectorAll('#be button').forEach(b=>b.onclick = ()=>{
   S.backend = b.dataset.b; document.querySelectorAll('#be button').forEach(x=>x.setAttribute('aria-checked', x===b));
-  $('#ms').textContent = '—';
+  resetRate(); syncLora();
   if(S.on) $('#state').textContent = 'switching to '+NAMES[S.backend]+' (a Core AI worker starts on first use; the Neural Engine\'s very first start takes about a minute)';
 });
+function resetRate(){ S.rateReset = true; $('#ms').textContent = $('#rate').textContent = '—'; }  // a new engine or LoRA: a new FPS window
+function syncLora(){  // the LoRA toggle: only with an adapter loaded, and only on MLX
+  const b = $('#lora');
+  b.hidden = !(S.adapterAvail && S.backend === 'mlx');
+  b.setAttribute('aria-pressed', String(S.adapter));
+  b.textContent = S.adapter ? 'LoRA: ON' : 'LoRA: OFF';
+  b.title = (S.adapterName ? S.adapterName + (/typed/i.test(S.adapterName) ? ' (text/JSON adapter)' : '') + ' · ' : '') + 'Toggle the MLX LoRA adapter live (0 ms switch)';
+}
+$('#lora').onclick = () => { S.adapter = !S.adapter; resetRate(); syncLora(); };
 function setBackends(backends){  // which backends can run the active questions; a disabled one in use falls back to MLX
   Object.entries(backends||{}).forEach(([k,v])=>{
     const b = document.querySelector(`#be button[data-b="${k}"]`); if(!b) return;
@@ -151,6 +187,7 @@ function setBackends(backends){  // which backends can run the active questions;
   if(document.querySelector(`#be button[data-b="${S.backend}"]`).disabled) document.querySelector('#be button[data-b="mlx"]').click();
 }
 fetch('/status').then(r=>r.json()).then(j=>{
+  S.adapterAvail = !!j.adapter_available; S.adapterName = j.adapter_name || ''; syncLora(); T.canSave = !!j.can_save_adapter; teachSync();
   if(j.machine === false){ MON.off = true; MON.note = 'Install mactop (brew install mactop) to see CPU, GPU and Neural Engine load here.'; draw(); }
 }).catch(()=>{});
 
@@ -158,6 +195,8 @@ fetch('/status').then(r=>r.json()).then(j=>{
 // A box question named X_box goes with the question X: one tile, the box labelled with X's answer (and hidden with it).
 const Q = {active:{}, off:{}};
 const PALETTE = ['var(--local)', 'var(--remote)', '#7BD88F', '#E06C9F', '#C792EA', '#E5C07B'];
+const TAUGHT = JSON.parse(localStorage.getItem('d1-taught') || '{}');  // question key -> the name typed in Teach d1 live
+const title = n => TAUGHT[n] || human(n);
 const isBox = q => q.type === 'box' || q.type === 'boxes';
 const owner = name => name.endsWith('_box') && Q.active[name.slice(0, -4)] && !isBox(Q.active[name.slice(0, -4)]) ? name.slice(0, -4) : name;
 function options(q){  // [[answer key, label]] of a question's bars
@@ -167,18 +206,19 @@ function options(q){  // [[answer key, label]] of a question's bars
   return [];
 }
 function layout(qs){  // build the tiles and bars for a set of questions
-  Q.active = qs; Q.off = {};
   const names = Object.keys(qs);
+  Q.active = qs; Q.off = Object.fromEntries(names.filter(n => Q.off[n]).map(n => [n, true]));  // a tile you switched off stays off
   $('#now').innerHTML = names.filter(n => owner(n) === n).map(n =>
-    `<button type="button" data-q="${esc(n)}" aria-pressed="true" title="Hide or show this answer and its box"><small>${esc(human(n))}</small><b>—</b></button>`).join('');
-  $('#bars').innerHTML = names.filter(n => options(qs[n]).length).map(n => `<div class="gest-bars" data-q="${esc(n)}">` +
+    `<button type="button" data-q="${esc(n)}" aria-pressed="${!Q.off[n]}" title="Hide or show this answer and its box"><small>${esc(title(n))}</small><b>${Q.off[n] ? 'off' : '—'}</b></button>`).join('');
+  $('#bars').innerHTML = names.filter(n => options(qs[n]).length).map(n => `<div class="gest-bars" data-q="${esc(n)}"${Q.off[n] ? ' hidden' : ''}>` +
     options(qs[n]).map(([k, t]) => `<div data-k="${esc(k)}"><span>${esc(t)}</span><i></i><b>—</b></div>`).join('') + '</div>').join('');
   document.querySelectorAll('#now button').forEach(b => b.onclick = () => {
     const n = b.dataset.q; Q.off[n] = !Q.off[n]; b.setAttribute('aria-pressed', !Q.off[n]);
     const bars = document.querySelector(`#bars [data-q="${CSS.escape(n)}"]`); if(bars) bars.hidden = Q.off[n];
     if(Q.off[n]){ b.querySelector('b').textContent = 'off'; hideBoxes(); }
   });
-  hideBoxes(); $('#qsum').textContent = names.map(human).join(' · ');
+  hideBoxes(); $('#qsum').textContent = names.map(title).join(' · ');
+  teachChoices();
 }
 function said(q, a){  // a tile's one-line answer
   if(!a) return '—';
@@ -224,7 +264,8 @@ function show(a, ms, tokens){
       const el = boxEl(k++), b = f.box, c = PALETTE[qi % PALETTE.length];
       Object.assign(el.style, {left:b.left*100+'%', top:b.top*100+'%', width:(b.right-b.left)*100+'%', height:(b.bottom-b.top)*100+'%', borderColor:c});
       el.classList.toggle('in', b.top < .08); el.firstChild.style.background = c;
-      el.firstChild.textContent = o !== n && a[o] ? said(Q.active[o], a[o]) : human(n) + ' ' + pct(f.confidence);
+      el.firstChild.textContent = o !== n && a[o]?.type === 'noul' ? title(o) + ' ' + pct(a[o].noul)  // a yes/no thing: its name, not "Yes"
+        : o !== n && a[o] ? said(Q.active[o], a[o]) : human(n) + ' ' + pct(f.confidence);
       el.hidden = false;
     });
   });
@@ -366,24 +407,112 @@ fetch('/questions').then(r => r.json()).then(async j => {  // the link's questio
   else apply(j);
 }).catch(() => { layout({}); $('#qsum').textContent = 'd1 is not answering (uv run decide.py)'; });
 
+// ---- Teach d1 live: frames with and without a thing go to POST /train, a Vision QLoRA (top 12 layers, rank 8) trained in place
+const T = {pos:[], neg:[], busy:false, burst:false, canSave:false};
+function teachChoices(){  // the choice questions being asked, and their options, for "Sharpen a choice"
+  const qs = Object.entries(Q.active).filter(([, q]) => q.type === 'choice' && !q.multiple), qSel = $('#tq'), cSel = $('#tchoice');
+  const pq = qSel.value, pc = cSel.value;
+  qSel.innerHTML = qs.map(([k]) => `<option value="${esc(k)}">${esc(human(k))}</option>`).join(''); if(qs.some(([k]) => k === pq)) qSel.value = pq;
+  const opts = Object.keys(Q.active[qSel.value]?.criteria || {});
+  cSel.innerHTML = opts.map(k => `<option value="${esc(k)}">${esc(LABELS[k] || human(k))}</option>`).join(''); if(opts.includes(pc)) cSel.value = pc;
+  teachSync();
+}
+function teachSync(){
+  const isNew = $('#tmode').value === 'new_object';
+  $('#tname').hidden = $('#tboxwrap').hidden = !isNew; $('#tq').hidden = $('#tchoice').hidden = isNew;
+  if(!T.burst){ $('#tpos').textContent = `+ With it (${T.pos.length})`; $('#tneg').textContent = `+ Without (${T.neg.length})`; }
+  const target = isNew ? $('#tname').value.trim() : $('#tchoice').value;
+  $('#tgo').disabled = T.busy || T.burst || T.pos.length < 2 || T.neg.length < 2 || !target;
+  ['#tpos','#tpos8','#tneg','#tneg8','#tclear','#treset','#tmode','#tname','#tbox','#tq','#tchoice'].forEach(k => $(k).disabled = T.busy);
+  $('#tsave').hidden = !T.canSave;
+}
+function snap(){  // the frame on screen, as /run gets it
+  const v = $('#vid'); if(!S.on || !v.videoWidth) return null;
+  const c = document.createElement('canvas'); c.width = 640; c.height = Math.round(640 * v.videoHeight / v.videoWidth);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .82);
+}
+async function capture(kind, count){
+  if(T.busy || T.burst) return;
+  $('#terr').textContent = $('#tmsg').textContent = '';
+  if(!S.on){ $('#terr').textContent = 'Start the camera (or a video) first.'; return; }
+  const arr = T[kind], btn = $(kind === 'pos' ? '#tpos' : '#tneg');
+  T.burst = true; teachSync();
+  try{
+    for(let i = 0; i < count && arr.length < 30; i++){  // ponytail: 30 a side keeps /train under its 60-sample cap
+      const f = snap(); if(!f){ $('#terr').textContent = 'No camera frame yet.'; break; }
+      arr.push(f);
+      if(count > 1){ btn.textContent = `capturing ${i + 1}/${count}`; await new Promise(r => setTimeout(r, 200)); }
+    }
+  }finally{ T.burst = false; teachSync(); }
+}
+async function teachPost(path, body){  // pauses the decision loop while the server is busy, then picks it up again
+  const was = S.on; if(was) S.run++;
+  T.busy = true; $('#terr').textContent = ''; teachSync();
+  try{
+    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const j = await r.json().catch(() => ({error:'HTTP ' + r.status}));
+    if(!r.ok || !j.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    if(j.asking){ EDIT = fromQ(j.asking.questions); editor(); apply(j.asking); localStorage.setItem('d1-questions', JSON.stringify(j.asking.questions)); }
+    return j;
+  }finally{ T.busy = false; teachSync(); if(was && S.on) loop(++S.run); }
+}
+$('#tmode').onchange = () => { $('#terr').textContent = ''; teachChoices(); };
+$('#tq').onchange = teachChoices; $('#tchoice').onchange = teachSync; $('#tname').oninput = teachSync;
+$('#tpos').onclick = () => capture('pos', 1); $('#tpos8').onclick = () => capture('pos', 8);
+$('#tneg').onclick = () => capture('neg', 1); $('#tneg8').onclick = () => capture('neg', 8);
+$('#tclear').onclick = () => { T.pos = []; T.neg = []; $('#terr').textContent = $('#tmsg').textContent = ''; teachSync(); };
+$('#tgo').onclick = async () => {
+  const mode = $('#tmode').value, choice = $('#tchoice').value, t0 = performance.now();
+  const tick = setInterval(() => { $('#tmsg').textContent = 'training… ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s'; }, 100);
+  const samples = [...T.pos.map(jpeg_b64 => ({jpeg_b64, target: mode === 'new_object' ? true : choice})),
+                   ...T.neg.map(jpeg_b64 => ({jpeg_b64, target: mode === 'new_object' ? false : '__not__'}))];
+  const common = {mode, samples, epochs:5, num_layers:12, rank:8};
+  try{
+    const j = await teachPost('/train', mode === 'new_object'
+      ? {...common, object_name:$('#tname').value.trim(), add_question:true, include_box:$('#tbox').checked}
+      : {...common, question_key:$('#tq').value, target_choice:choice});
+    clearInterval(tick);
+    document.querySelector('#be button[data-b="mlx"]').click();
+    if(mode === 'new_object'){ TAUGHT[j.question_key] = $('#tname').value.trim(); localStorage.setItem('d1-taught', JSON.stringify(TAUGHT)); layout(Q.active); }
+    S.adapterAvail = true; S.adapterName = j.adapter_name; S.adapter = true; T.canSave = !!j.can_save_adapter; resetRate(); syncLora(); teachSync();
+    const msg = 'trained in ' + j.total_s + ' s' + (j.include_box ? ` (${j.boxed_positives}/${j.pos} boxed)` : '') + ' · ' + Math.round(j.train_acc * 100) + '% on its frames · LoRA ON';
+    $('#tmsg').textContent = $('#tsum').textContent = msg; $('#teach').open = false;
+  }catch(e){ $('#terr').textContent = e.message; $('#tmsg').textContent = ''; }
+  finally{ clearInterval(tick); }
+};
+$('#tsave').onclick = async () => {
+  try{ const j = await teachPost('/train/save', {}); $('#tmsg').textContent = 'saved to generated/d1-adapters/' + j.name; }
+  catch(e){ $('#terr').textContent = e.message; }
+};
+$('#treset').onclick = async () => {
+  T.pos = []; T.neg = []; $('#tmsg').textContent = ''; $('#tsum').textContent = 'a LoRA trained on your camera in ~30 s';
+  try{
+    const j = await teachPost('/train/reset', {reset_questions:true});
+    S.adapter = false; S.adapterAvail = !!j.adapter_available; S.adapterName = j.adapter_name || ''; T.canSave = false; resetRate(); syncLora(); teachSync();
+    $('#tmsg').textContent = 'back to the default questions';
+  }catch(e){ $('#terr').textContent = e.message; }
+};
+teachChoices();
+
 async function loop(run){  // one frame in flight at a time: the next one leaves when the answer comes back
   const v = $('#vid'), c = document.createElement('canvas');
   let n = 0, t1 = performance.now();
   while(S.on && S.run===run){
     const t0 = performance.now();
+    if(S.rateReset){ S.rateReset = false; n = 0; t1 = t0; }
     try{
       c.width = 640; c.height = Math.round(640 * v.videoHeight / v.videoWidth) || 480;
       c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
       const blob = await new Promise(r=>c.toBlob(r, 'image/jpeg', .85));
-      const backend = S.backend;
-      const r = await fetch('/run?backend='+backend, {method:'POST', headers:{'Content-Type':'image/jpeg'}, body:blob});
+      const backend = S.backend, lora = backend === 'mlx' && S.adapterAvail && S.adapter;
+      const r = await fetch('/run?backend='+backend+'&adapter='+(lora ? 1 : 0), {method:'POST', headers:{'Content-Type':'image/jpeg'}, body:blob});
       const j = await r.json().catch(()=>({}));
       if(!r.ok || !j.answers) throw new Error(j.error || 'HTTP '+r.status);
       if(S.run!==run) return;
-      if(j.backend!==S.backend) continue;  // the selector moved while this frame was out
+      if(j.backend!==S.backend || (backend === 'mlx' && S.adapterAvail && !!j.adapter !== S.adapter)) continue;  // the selector or LoRA moved while this frame was out
       show(j.answers, j.ms, j.usage.input_tokens);
       n++; const dt = performance.now() - t1; if(dt > 1000){ $('#rate').textContent = (n*1000/dt).toFixed(1); n = 0; t1 = performance.now(); }
-      $('#state').textContent = 'live · '+NAMES[backend]+' · round trip '+Math.round(performance.now()-t0)+' ms'+(j.startup_s ? ' · worker started in '+j.startup_s+' s' : '');
+      $('#state').textContent = 'live · '+NAMES[backend]+(j.adapter ? ' + LoRA' : '')+' · round trip '+Math.round(performance.now()-t0)+' ms'+(j.startup_s ? ' · worker started in '+j.startup_s+' s' : '');
     }catch(e){
       $('#state').textContent = (e instanceof TypeError ? 'd1 is not answering (uv run decide.py): ' : '')+e.message;  // a backend's own error says what is missing
       await new Promise(r=>setTimeout(r, 1500));

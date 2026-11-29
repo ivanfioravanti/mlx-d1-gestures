@@ -39,12 +39,28 @@ Open **Questions** on the page to ask d1 something else, on the camera or a vide
 | Box | where the thing is, and whether it is there | 5 |
 | Boxes | every one of them, up to a max: where, and how many | 5 per box (default 3) |
 
-A box is drawn, and counted, only when d1 is at least 70% sure it is there (d1 itself keeps those from 50%); change it under **Questions**, and the app uses 70%. A box named `X_box` goes with the question `X`: one tile, and the box is labelled with `X`'s answer, as the hand and face are by default. **save as…** keeps a set under a name in your browser (listed under *Saved* in the menu, **delete** removes it); your last edited set stays under *Custom* while you look at the presets. The set is kept in your browser, and **copy link** gives a link that opens the page with it. Up to 12 questions; `POST /questions` with `{"questions": {...}}` does the same without the page, and `GET /questions` returns the active set. The Core AI backends answer any set that fits their export (see below): the panel shows how much of it a set uses, and a set too big for it runs on MLX only. The default questions are `QUESTIONS` in `decide.py`.
+A box is drawn, and counted, only when d1 is at least 70% sure it is there (d1 itself keeps those from 50%); change it under **Questions**, and the app uses 70%. A box named `X_box` goes with the question `X`: one tile, and the box is labelled with `X`'s answer, as the hand and face are by default (a yes/no `X` labels it with its name instead). **save as…** keeps a set under a name in your browser (listed under *Saved* in the menu, **delete** removes it); your last edited set stays under *Custom* while you look at the presets. The set is kept in your browser, and **copy link** gives a link that opens the page with it. Up to 12 questions; `POST /questions` with `{"questions": {...}}` does the same without the page, and `GET /questions` returns the active set. The Core AI backends answer any set that fits their export (see below): the panel shows how much of it a set uses, and a set too big for it runs on MLX only. The default questions are `QUESTIONS` in `decide.py`.
+
+### Teach d1 live: a LoRA trained on your camera (MLX)
+
+Open **Teach d1 live** to fine-tune d1 on the spot, in seconds, on the camera or a video file:
+
+- **New thing (yes / no)**: type its name (your badge, a mug, a logo), capture frames with it (**+ With it**, or **×8** for 8 frames in 1.6 s while you move it) and without it (**+ Without**: an empty hand, other things), at least 2 of each, up to 30, then **Train LoRA**. It adds a yes/no question for it, and with **and where it is** a box too, labelled with the name you typed. For the box, base d1 finds the thing in each frame with it and the LoRA learns that.
+- **Sharpen a choice**: pick a choice question and one of its options (say *Hand* → *OK*), capture frames of that option and frames of anything else, and train.
+
+Training takes about 15 s on an M5 Max for 16 frames: a rank 8 LoRA on the top 12 layers of the language model, trained in fp32 with AdamW, then folded into bfloat16. The 8-bit base stays as it is. The decisions pause while it trains and come back with the LoRA on. The **LoRA** button next to the engine selector switches it on and off live, between two frames, so you can compare. **save to disk** writes the adapter to `generated/d1-adapters/<name>/`, and **reset** drops it and goes back to the default questions. It is MLX only: the Core AI engines run the base model.
+
+`decide.py` also loads an adapter at start from `DECIDE_ADAPTER`, if that folder has an `adapter_config.json` and `adapters.safetensors` (one saved from the page, for example), and the **LoRA** button switches it on too. Without one there is no button until you train. The API: `POST /run?adapter=1` runs a frame with the adapter (default `0`), `POST /train` takes `{"mode": "new_object" | "improve_choice", "samples": [{"jpeg_b64": ..., "target": ...}], ...}` (see `train_live_lora` in `decide.py`), `POST /train/reset` and `POST /train/save`, and `GET /status` says which adapter is loaded.
+
+`POST /run?boost=1` re-checks, in a second pass, the choices d1 is less than 85% sure of (each of the top options as a yes/no question, blended with the first answer). It costs about 40 ms more per frame, so it is off by default; `DECIDE_BOOST=1` turns it on for every frame.
 
 | Variable | Default |
 | --- | --- |
 | `DECIDE_PORT` | `8049` |
 | `DECIDE_MODEL` | `LiquidAI/d1-2B-MLX-8bit` |
+| `DECIDE_ADAPTER` | an adapter folder on Ivan's Mac; ignored if it isn't there (`none` for no adapter) |
+| `DECIDE_BOOST` | `0` |
+| `DECIDE_BOOST_THRESHOLD` | `0.85` |
 
 ## Core AI: the same model on the GPU or the Neural Engine (optional, macOS 27)
 
