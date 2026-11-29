@@ -28,9 +28,40 @@ The questions are not in the models: the app bundles their prompt inputs (`D1Kit
 run `export_app.py`, update the labels in `D1GesturesApp.swift` and rebuild; the models stay the same as long as the
 prompt fits (640 tokens, 16 answer slots, 1152 readout tokens).
 
+## Teach d1 (on the device)
+
+Open **Teach d1** under the answers to train a LoRA on the phone itself, as the Mac page's Teach d1 live does:
+
+- **New thing**: type its name, hold it up to the camera, and capture frames with it (**+ With it**, **×8** for 8 frames in
+  1.6 s while you move it) and without it (**+ Without**: an empty hand, other things), at least 2 of each, up to 30.
+  **Train LoRA**, and d1 answers a new yes/no for it, with its box labelled with the name you typed.
+- **Sharpen a choice**: pick Hand or Face and one of its options, capture frames of it and of anything else, and train.
+
+The **LoRA** button next to the engine picker then switches it on and off live. **Reset** goes back to the default
+questions on Core AI alone.
+
+How it works: the Neural Engine runs the first two of its four pieces (vision and text layers 0–12) and hands the
+stream to MLX on the GPU, which runs layers 13–23 and the readout. Only those 11 layers learn: a rank 8 LoRA on their
+projections, as decide.py trains it on the Mac (alpha 16, AdamW 2e-4 with warm-up and cosine decay, gradients over 4
+frames, clipped at 1, 5 epochs). Each captured frame goes through the Neural Engine once, and training only touches
+the layers above it. After training every decision takes the same route, the LoRA on or off. MLX runs the 8-bit layers
+of [LiquidAI/d1-2B-MLX-8bit](https://huggingface.co/LiquidAI/d1-2B-MLX-8bit): opening Teach the first time downloads just
+those tensors from that repo (0.7 GB, HTTP range requests, `TopWeights`), into Application Support.
+
+A new thing is asked as "Is the person holding up an object in front of the camera?" and "Where is the object the
+person is holding up in front of the camera?": the app has no tokenizer, so the name you type is a label, and the LoRA
+learns which object counts. Base d1 finds the held object's box, and that box is what the LoRA learns; a frame where
+base d1 finds no box teaches no box. The question set (`TEACH` in coreai/questions.py: the default questions minus the
+hand box, plus those two) fits the export, 612 of its 640 prompt tokens, so the models are the same. Teach needs the
+Neural Engine model; on the GPU model the panel offers to switch.
+
+On an M5 Max (Release): 8 frames train in about 4 s; a decision takes about 150 ms (Neural Engine to layer 12 about
+113 ms, MLX layers 13–23 about 30 ms). Not measured on an iPhone or iPad yet.
+
 - `D1Kit/`: the Swift package, for iOS and macOS. `Frame` turns a picture into the model's input exactly as the Qwen3-VL
   processor does (PIL's bicubic, ported bit-exact), `D1` runs the .aimodel (or its pieces) with the bundled prompt
-  inputs, and `Layout.readout` is mlx-vlm's readout (choices, boxes, calibration) on the logits, driven by `d1.json`.
+  inputs, and `Layout.readout` is mlx-vlm's readout (choices, boxes, calibration) on the logits, driven by `d1.json`. `Top` is
+  layers 13–23 and the readout in MLX, `Teach` the training, `TopWeights` their weights' download.
 - `D1Gestures/`: the SwiftUI app (`project.yml`; the Xcode project is generated, not committed).
 
 The entitlements ask for the increased memory limit and extended virtual addressing, for the 3.1 GB of weights. A
@@ -44,7 +75,19 @@ cd ../ios/D1Kit && swift test                     # readout and pixels against m
 D1_MODEL=../../coreai/out/d1_ane_prompt_split_fp16 D1_COMPUTE=neuralEngine swift test -c release -Xswiftc -enable-testing
 ```
 
-The last one runs picture → Swift pixels → Core AI → Swift readout against MLX end to end, with parity.py's gate. On an
+The last one runs picture → Swift pixels → Core AI → Swift readout against MLX end to end, with parity.py's gate.
+
+Teach's tests need MLX's Metal shaders, which `swift test` does not build, so they run with xcodebuild (the first run
+downloads the top layers to `coreai/out/d1_top_8bit.safetensors`):
+
+```bash
+cd ios/D1Kit && TEST_RUNNER_D1_MODEL=$PWD/../../coreai/out/d1_ane_prompt_split_fp16 \
+  xcodebuild test -scheme D1Kit -destination platform=macOS -configuration Release ENABLE_TESTABILITY=YES
+```
+
+They check that the Neural Engine + MLX route with no LoRA gives MLX's own answers (both question sets, all frames), and
+that training learns: a robot base d1 says no to becomes yes (0.99) while the other pictures go to no (0.02 or less),
+a held object keeps its box (within 0.002 of base d1's), and a smiling face sharpened as "surprised" reads surprised. On an
 M5 Max: GPU 5 / 5 frames at ~50 ms, Neural Engine (4 pieces) 4 / 5 at ~180 ms. The Neural Engine's miss is the uniform
 gray frame, the same one as in the main README, marked as a known issue.
 

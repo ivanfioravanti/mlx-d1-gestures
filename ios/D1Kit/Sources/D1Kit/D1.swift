@@ -7,6 +7,31 @@ import Foundation
 public struct Decision: Sendable {
     public let answers: Answers
     public let ms: Double  // the whole decision: pixels, model, readout
+    public var inputTokens = 0
+    public var lora: Bool?  // after Teach: whether this decision had the LoRA on (nil: nothing taught, all on Core AI)
+}
+
+/// One question set's prompt inputs (prompt<suffix>/*.f16) and readout layout (d1<suffix>.json).
+struct PromptSet {
+    let layout: Layout
+    let inputs: [String: NDArray]
+    let raw: [String: [Float16]]  // the same, for MLX
+
+    init(_ suffix: String) throws {
+        layout = try Layout.bundled("d1" + suffix)
+        var inputs: [String: NDArray] = [:], raw: [String: [Float16]] = [:]
+        for (name, shape) in layout.prompt {
+            let url = Bundle.module.url(forResource: name, withExtension: "f16", subdirectory: "prompt" + suffix)!
+            let data = try Data(contentsOf: url)
+            guard data.count == shape.reduce(1, *) * 2 else { throw D1Error("prompt\(suffix)/\(name).f16 is not \(shape) fp16") }
+            var a = NDArray(shape: shape, scalarType: .float16)
+            var v = a.mutableView(as: Float16.self)
+            v.withUnsafeMutablePointer { ptr, _, _ in data.withUnsafeBytes { src in _ = memcpy(ptr, src.baseAddress!, data.count) } }
+            inputs[name] = a
+            raw[name] = data.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+        }
+        self.inputs = inputs; self.raw = raw
+    }
 }
 
 public actor D1 {
@@ -16,12 +41,18 @@ public actor D1 {
     let fns: [InferenceFunction]  // one, or the pieces of a split export, run in order
     var input: NDArray
     var prompt: [String: NDArray] = [:]
+    let base: PromptSet
+    var teachSet: PromptSet?  // loaded on first use
+    var top: Top?  // layers 13...23 in MLX (Teach), once their weights are here
+    var taught: Taught?  // what Teach trained; while set, decisions run the Neural Engine's layers 0...12 then MLX
+    var loraOn = true
 
     /// Specialises `model` (an .aimodel folder, or a folder of part0.aimodel ... partN.aimodel: the Neural Engine export in
     /// pieces, coreai/export_ane_split.py) for `compute`. The first time ever on a device this compiles it, which
     /// takes about a minute on the Neural Engine; Core AI caches the result, so later starts take about a second.
     public init(model: URL, compute: Compute) async throws {
-        layout = try Layout.bundled()
+        base = try PromptSet("")
+        layout = base.layout
         let kind: ComputeUnitKind = compute == .gpu ? .gpu : .neuralEngine
         let options = SpecializationOptions(preferredComputeUnitKind: kind)
         if D1.timing { print("d1 compute units: available \(ComputeUnitKind.availableKinds), allowed \(options.allowedComputeUnitKinds), preferred \(String(describing: options.preferredComputeUnitKind))") }
@@ -37,15 +68,7 @@ public actor D1 {
         }
         fns = fs
         input = NDArray(shape: [1, 3, layout.height, layout.width], scalarType: .float32)
-        for (name, shape) in layout.prompt {
-            let url = Bundle.module.url(forResource: name, withExtension: "f16", subdirectory: "prompt")!
-            let data = try Data(contentsOf: url)
-            guard data.count == shape.reduce(1, *) * 2 else { throw D1Error("prompt/\(name).f16 is not \(shape) fp16") }
-            var a = NDArray(shape: shape, scalarType: .float16)
-            var v = a.mutableView(as: Float16.self)
-            v.withUnsafeMutablePointer { ptr, _, _ in data.withUnsafeBytes { src in _ = memcpy(ptr, src.baseAddress!, data.count) } }
-            prompt[name] = a
-        }
+        prompt = base.inputs
         do { _ = try await logits() } catch {  // the first run pays the lazy set-up
             if D1.timing { print("d1 first run failed: \(String(reflecting: error))") }
             throw D1Error("the first run failed: \(error.localizedDescription)")
@@ -79,8 +102,8 @@ public actor D1 {
         func lap(_ i: Int) { let now = Date(); stages[i] += now.timeIntervalSince(mark) * 1000; mark = now }
         let px = Frame.pixels(image, width: layout.width, height: layout.height)
         lap(0)
-        var view = input.mutableView(as: Float.self)
-        view.withUnsafeMutablePointer { ptr, _, _ in px.withUnsafeBufferPointer { ptr.update(from: $0.baseAddress!, count: px.count) } }
+        if let taught { return try await decideTaught(px, taught, start: t) }
+        setPixels(px)
         let out = try await run()
         lap(1)
         let l = rows(out)
@@ -96,7 +119,12 @@ public actor D1 {
                 stages = stages.map { _ in 0 }; count = 0
             }
         }
-        return Decision(answers: answers, ms: ms)
+        return Decision(answers: answers, ms: ms, inputTokens: layout.inputTokens)
+    }
+
+    func setPixels(_ px: [Float]) {
+        var view = input.mutableView(as: Float.self)
+        view.withUnsafeMutablePointer { ptr, _, _ in px.withUnsafeBufferPointer { ptr.update(from: $0.baseAddress!, count: px.count) } }
     }
 
     /// The function's logits as row-major [rows x columns].

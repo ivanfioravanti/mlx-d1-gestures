@@ -5,13 +5,14 @@ import Foundation
 public struct Layout: Decodable, Sendable {
     public struct Question: Decodable, Sendable {
         public let name: String
-        public let type: String  // "choice" or "box"
+        public let type: String  // "choice", "noul" (keys yes, no) or "box"
         public let slots: [Int]
         public let keys: [String]?
     }
     struct Slot: Decodable, Sendable {
         let forms: [[Int]]  // per option, the logits' columns it scores as its best
         let temperature: Double
+        let pos: Int?  // its position in the prompt (Teach reads the hidden state there)
     }
     struct EdgeGrid: Decodable, Sendable { let low: Double, high: Double, size: Int }
 
@@ -26,8 +27,8 @@ public struct Layout: Decodable, Sendable {
     let edgeGrid: EdgeGrid
     let tables: [String: [[Double]]]
 
-    public static func bundled() throws -> Layout {
-        let url = Bundle.module.url(forResource: "d1", withExtension: "json")!
+    public static func bundled(_ name: String = "d1") throws -> Layout {
+        let url = Bundle.module.url(forResource: name, withExtension: "json")!
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(Layout.self, from: Data(contentsOf: url))

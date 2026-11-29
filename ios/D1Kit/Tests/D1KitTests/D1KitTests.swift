@@ -22,6 +22,7 @@ struct Want: Decodable {
     let probabilities: [String: Double]?
     let box: [String: Double]?
     let found: Double?
+    let noul: Double?
 }
 
 func load() throws -> [Fixture] {

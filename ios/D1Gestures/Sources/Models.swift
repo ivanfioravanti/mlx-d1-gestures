@@ -16,6 +16,9 @@ enum Models {
         return folder(c).hasSuffix(".aimodel") ? one : (0..<4).flatMap { p in one.map { "part\(p).aimodel/\($0)" } }
     }
 
+    /// Teach's trainable layers (13...23 of LiquidAI/d1-2B-MLX-8bit, 0.7 GB), fetched with range requests (TopWeights).
+    static let top = URL.applicationSupportDirectory.appendingPathComponent("models").appendingPathComponent("d1_top_8bit.safetensors")
+
     static func local(_ c: D1.Compute) -> URL {
         URL.applicationSupportDirectory.appendingPathComponent("models").appendingPathComponent(folder(c))
     }

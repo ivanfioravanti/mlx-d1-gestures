@@ -32,8 +32,24 @@ final class Live {
     var inputTokens = 0
     var off: Set<String> = []  // "hand" / "face" switched off with a tap: no box, no bars
     let camera = Camera()
-    private var d1: D1?
+    private(set) var d1: D1?
     private var loop: Task<Void, Never>?
+
+    // Teach d1 (TeachPanel): frames with and without the thing, the LoRA trained from them, and whether it is on
+    var teachMode = TeachKind.newThing
+    var thingName = ""
+    var sharpenQuestion = "hand"
+    var sharpenChoice = "ok"
+    var positives: [[Float]] = []  // Frame.pixels of each capture
+    var negatives: [[Float]] = []
+    var capturing = false
+    var training = false
+    var teachStatus = ""
+    var topProgress: Double?  // the trainable layers' download, 0...1
+    var topReady = false
+    var taughtName: String?  // what the LoRA learned ("thing" tile and box label); nil: nothing taught
+    var taught = false
+    var loraOn = true
 
     func start() async {
         UIApplication.shared.isIdleTimerDisabled = true  // the download and the first start both need d1 open
@@ -53,6 +69,7 @@ final class Live {
         compute = c
         loop?.cancel(); loop = nil
         d1 = nil; decision = nil  // one model in memory at a time
+        taught = false; taughtName = nil; topReady = false  // a new model knows nothing taught
         await load()
     }
 
@@ -88,8 +105,16 @@ final class Live {
         }
     }
 
+    /// Pauses the decisions (training needs the GPU and the model), runs `work`, then picks them up again.
+    func paused<T>(_ work: (D1) async throws -> T) async throws -> T {
+        guard let m = d1 else { throw TeachError("d1 is not ready yet") }
+        loop?.cancel(); loop = nil
+        defer { if d1 === m { run(m) } }
+        return try await work(m)
+    }
+
     /// One frame in flight at a time: the next one is the latest the camera has when this answer comes back.
-    private func run(_ m: D1) {
+    func run(_ m: D1) {
         loop = Task {
             var n = 0, t1 = Date()
             while !Task.isCancelled {
@@ -190,6 +215,21 @@ struct Stage: View {
                         .animation(.linear(duration: 0.12), value: r)
                 }
             }
+            if let name = live.taughtName, !live.off.contains("thing"), let x = a.boxes["thing_box"], x.found >= minFound, let b = x.box,
+               let yes = a.choices["thing"]?.probabilities.first {
+                let u = Frame.uncrop(b, Int(live.size.width), Int(live.size.height))
+                let r = CGRect(x: u.left * s.width, y: u.top * s.height, width: (u.right - u.left) * s.width, height: (u.bottom - u.top) * s.height)
+                RoundedRectangle(cornerRadius: 10).stroke(Color.green, lineWidth: 3)
+                    .frame(width: r.width, height: r.height)
+                    .overlay(alignment: .topLeading) {
+                        Text("\(name) \(Int(yes * 100))%")  // its name, not "Yes"
+                            .font(.caption.monospaced().weight(.semibold)).foregroundStyle(.black)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.green, in: .rect(cornerRadius: 6))
+                            .scaleEffect(x: -1).fixedSize().offset(y: r.minY < 24 ? 0 : -22)
+                    }
+                    .position(x: r.midX, y: r.midY)
+                    .animation(.linear(duration: 0.12), value: r)
+            }
         }
     }
 }
@@ -208,10 +248,18 @@ struct Side: View {
                 bars(a?.choices["hand"], HAND, order: ["thumbs_up", "thumbs_down", "ok", "peace", "open_palm", "pointing", "fist", "none"])
             }
             if !live.off.contains("face") { bars(a?.choices["face"], FACE, order: ["smile", "sad", "surprised", "neutral"]) }
-            Picker("Backend", selection: Binding(get: { live.compute }, set: { c in Task { await live.select(c) } })) {
-                ForEach(D1.Compute.allCases, id: \.self) { Text("Core AI " + $0.label).tag($0) }
+            if let name = live.taughtName { thing(name, a?.choices["thing"]) }
+            HStack {
+                Picker("Backend", selection: Binding(get: { live.compute }, set: { c in Task { await live.select(c) } })) {
+                    ForEach(D1.Compute.allCases, id: \.self) { Text("Core AI " + $0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                if live.taught {  // the LoRA live, a 0 ms switch: compare with and without
+                    Button(live.loraOn ? "LoRA: ON" : "LoRA: OFF") { Task { await live.toggleLoRA() } }
+                        .buttonStyle(.bordered).tint(live.loraOn ? .orange : .gray).font(.callout.monospaced())
+                }
             }
-            .pickerStyle(.segmented)
+            TeachPanel(live: live)
             Text(live.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("d1-2B by Liquid AI, on Core AI. Frames never leave this device.").font(.caption2).foregroundStyle(.tertiary)
         }
@@ -235,6 +283,25 @@ struct Side: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(q), \(off ? "off" : "on")")
         .accessibilityHint("Shows or hides its box and its decision")
+    }
+
+    /// The taught thing's tile: its name and d1's yes or no (tap: hide it and its box).
+    func thing(_ name: String, _ c: ChoiceAnswer?) -> some View {
+        let off = live.off.contains("thing"), yes = c?.probabilities.first
+        return Button {
+            if off { live.off.remove("thing") } else { live.off.insert("thing") }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name.uppercased()).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                Text(off ? "off" : yes.map { $0 >= 0.5 ? "Yes \(Int($0 * 100))%" : "No \(Int((1 - $0) * 100))%" } ?? "—")
+                    .font(.headline).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10).background(Color.green.opacity(0.12), in: .rect(cornerRadius: 12))
+            .opacity(off ? 0.4 : 1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(name), \(off ? "off" : "on")")
     }
 
     func bars(_ c: ChoiceAnswer?, _ labels: [String: String], order: [String]) -> some View {
@@ -265,8 +332,8 @@ struct Stats: View {
                 tile("decisions / s", live.rate > 0 ? String(format: "%.1f", live.rate) : nil)
             }
             GridRow {
-                tile("input tokens", live.inputTokens > 0 ? "\(live.inputTokens)" : nil)
-                tile("running on", live.decision == nil ? nil : live.compute.label)
+                tile("input tokens", live.decision.map { "\($0.inputTokens)" } ?? (live.inputTokens > 0 ? "\(live.inputTokens)" : nil))
+                tile("running on", live.decision.map { d in d.lora.map { "NE + GPU" + ($0 ? " · LoRA" : "") } ?? live.compute.label })
             }
         }
     }
