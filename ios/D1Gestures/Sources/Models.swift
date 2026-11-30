@@ -38,7 +38,7 @@ enum Models {
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
         if c == .mlx {
-            try FileManager.default.moveItem(at: try await Download.run(TopWeights.source, progress: progress), to: local(c))
+            try await Download.run(TopWeights.source, to: local(c), progress: progress)
             return local(c)
         }
         let missing = files(c).filter { !FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
@@ -48,10 +48,7 @@ enum Models {
         for f in missing {
             let url = URL(string: "https://huggingface.co/\(repo)/resolve/main/\(folder(c))/\(f)")!
             let base = done
-            let tmp = try await Download.run(url) { got, _ in progress(base + got, total) }
-            let dst = dir.appendingPathComponent(f)
-            try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: tmp, to: dst)
+            try await Download.run(url, to: dir.appendingPathComponent(f)) { got, _ in progress(base + got, total) }
             done += sizes[f] ?? 0
         }
         return dir
@@ -66,42 +63,48 @@ enum Models {
     }
 }
 
-/// One file over HTTPS with byte progress. ponytail: a foreground session, so keep the app open while it downloads;
-/// a background URLSession if that gets in the way.
-final class Download: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let progress: @Sendable (Int64, Int64) -> Void
-    private var done: CheckedContinuation<URL, any Error>?
-    private var file: URL?
-
-    private init(_ progress: @escaping @Sendable (Int64, Int64) -> Void) { self.progress = progress }
-
-    static func run(_ url: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> URL {
-        let d = Download(progress)
-        let session = URLSession(configuration: .default, delegate: d, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        return try await withCheckedThrowingContinuation { c in
-            d.done = c
-            session.downloadTask(with: url).resume()
+/// One file over HTTPS into `dst`, resumable: it grows in `dst.part` by range requests of 32 MB, each retried, so a
+/// timed-out request or a closed app carries on from where it stopped. ponytail: a resumed part is trusted to be of
+/// the same revision (`resolve/main`); pin a commit in the URL if the repo files ever change.
+enum Download {
+    static func run(_ url: URL, to dst: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+        let part = dst.appendingPathExtension("part")
+        try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: part.path) { FileManager.default.createFile(atPath: part.path, contents: nil) }
+        let h = try FileHandle(forWritingTo: part)
+        defer { try? h.close() }
+        var at = Int64(try h.seekToEnd()), total = Int64.max
+        while at < total {
+            let (data, size) = try await chunk(url, at, 32 << 20)
+            total = size
+            if data.isEmpty { break }  // 416: the part is already whole
+            try h.write(contentsOf: data)
+            at += Int64(data.count)
+            progress(at, total)
         }
+        try h.close()
+        try? FileManager.default.removeItem(at: dst)
+        try FileManager.default.moveItem(at: part, to: dst)
     }
 
-    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didWriteData: Int64, totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        progress(totalBytesWritten, totalBytesExpectedToWrite)
-    }
-
-    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
-        let keep = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        if (try? FileManager.default.moveItem(at: location, to: keep)) != nil { file = keep }  // `location` goes away on return
-    }
-
-    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if let file { done?.resume(returning: file) } else {
-            let code = (task.response as? HTTPURLResponse)?.statusCode
-            done?.resume(throwing: error ?? URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey:
-                "could not download \(task.originalRequest?.url?.lastPathComponent ?? "the model") (HTTP \(code.map(String.init) ?? "?"))"]))
+    /// Up to `count` bytes from `offset`, and the file's whole size (Content-Range); 5 tries.
+    static func chunk(_ url: URL, _ offset: Int64, _ count: Int64) async throws -> (Data, Int64) {
+        var req = URLRequest(url: url)
+        req.setValue("bytes=\(offset)-\(offset + count - 1)", forHTTPHeaderField: "Range")
+        for attempt in 1... {
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let r = resp as? HTTPURLResponse
+                guard let r, r.statusCode == 206 || r.statusCode == 416,
+                      let total = r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int64($0) }) else {
+                    throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey:
+                        "could not download \(url.lastPathComponent) (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0))"])
+                }
+                return (r.statusCode == 416 ? Data() : data, total)
+            } catch where attempt < 5 && !(error is CancellationError) {
+                try await Task.sleep(for: .seconds(2 * attempt))
+            }
         }
-        done = nil
+        fatalError("unreachable")
     }
 }
