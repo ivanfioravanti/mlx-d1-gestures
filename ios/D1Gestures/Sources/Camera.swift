@@ -13,6 +13,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     private var buffer: CVPixelBuffer?
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var watch: [NSKeyValueObservation] = []
+    private var frames: AVCaptureConnection?, shown: AVCaptureConnection?  // turned by the rotation coordinator
 
     /// The latest frame, converted now (once per decision, not once per camera frame).
     var latest: CGImage? {
@@ -41,17 +42,17 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         preview.videoGravity = .resizeAspectFill
         // frames and preview upright whichever way the device is turned (the app runs in landscape)
         let rc = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
-        let frames = out.connection(with: .video), shown = preview.connection
+        frames = out.connection(with: .video); shown = preview.connection
         frames?.videoRotationAngle = rc.videoRotationAngleForHorizonLevelCapture
         shown?.videoRotationAngle = rc.videoRotationAngleForHorizonLevelPreview
         watch = [
-            rc.observe(\.videoRotationAngleForHorizonLevelCapture) { [queue] rc, _ in
+            rc.observe(\.videoRotationAngleForHorizonLevelCapture) { [queue, weak self] rc, _ in
                 let angle = rc.videoRotationAngleForHorizonLevelCapture
-                queue.async { frames?.videoRotationAngle = angle }
+                queue.async { [weak self] in self?.frames?.videoRotationAngle = angle }
             },
-            rc.observe(\.videoRotationAngleForHorizonLevelPreview) { rc, _ in
+            rc.observe(\.videoRotationAngleForHorizonLevelPreview) { [weak self] rc, _ in
                 let angle = rc.videoRotationAngleForHorizonLevelPreview
-                DispatchQueue.main.async { shown?.videoRotationAngle = angle }
+                DispatchQueue.main.async { self?.shown?.videoRotationAngle = angle }
             },
         ]
         rotation = rc

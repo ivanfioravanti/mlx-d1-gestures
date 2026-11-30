@@ -27,7 +27,7 @@ struct PromptSet {
             let data = try Data(contentsOf: url)
             guard data.count == shape.reduce(1, *) * 2 else { throw D1Error("prompt\(suffix)/\(name).f16 is not \(shape) fp16") }
             var a = NDArray(shape: shape, scalarType: .float16)
-            var v = a.mutableView(as: Float16.self)
+            let v = a.mutableView(as: Float16.self)
             v.withUnsafeMutablePointer { ptr, _, _ in data.withUnsafeBytes { src in _ = memcpy(ptr, src.baseAddress!, data.count) } }
             inputs[name] = a
             raw[name] = data.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
@@ -144,7 +144,7 @@ public actor D1 {
     }
 
     func setPixels(_ px: [Float]) {
-        var view = input.mutableView(as: Float.self)
+        let view = input.mutableView(as: Float.self)
         view.withUnsafeMutablePointer { ptr, _, _ in px.withUnsafeBufferPointer { ptr.update(from: $0.baseAddress!, count: px.count) } }
     }
 

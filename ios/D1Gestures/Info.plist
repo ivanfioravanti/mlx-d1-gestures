@@ -24,8 +24,6 @@
 	<string>d1 reads your hand gesture and facial expression from the front camera. Frames stay on this device.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
-	<key>UIRequiresFullScreen</key>
-	<true/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
