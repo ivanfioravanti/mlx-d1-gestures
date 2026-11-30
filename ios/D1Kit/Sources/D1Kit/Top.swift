@@ -74,6 +74,14 @@ final class Top: @unchecked Sendable {
         var byName: [String: (MLXArray, MLXArray)] {
             Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, (params[2 * $0], params[2 * $0 + 1])) })
         }
+
+        /// For decisions after training: A and scale * B in fp16, so the LoRA runs in the stream's own dtype (no fp32 copies
+        /// of the activations, about 140 casts a decision); training keeps fp32.
+        func fp16() -> LoRA {
+            let p = params.indices.map { i in (i % 2 == 0 ? params[i] : scale * params[i]).asType(.float16) }
+            eval(p)
+            return LoRA(names: names, params: p, scale: 1)
+        }
     }
 
     func freshLoRA(rank: Int, alpha: Float) -> LoRA {
@@ -94,6 +102,7 @@ final class Top: @unchecked Sendable {
                 let y = quantizedMM(h, W(m + ".weight"), scales: W(m + ".scales"), biases: W(m + ".biases"),
                                         transpose: true, groupSize: 64, bits: 8)
                 guard let (a, b) = lora?["\(i).\(m)"] else { return y }
+                if a.dtype == .float16 { return y + matmul(matmul(h, a), b) }  // LoRA.fp16: scale already in b
                 return y + (scale * matmul(matmul(h.asType(.float32), a), b)).asType(y.dtype)
             }
             var h = MLXFast.rmsNorm(x, weight: W("operator_norm.weight"), eps: Top.eps)

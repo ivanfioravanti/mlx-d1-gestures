@@ -1,6 +1,6 @@
 // Teach on this Mac: the Neural Engine export's first two pieces, then layers 13...23 in MLX (with and without a LoRA).
-//   cd ios/D1Kit && TEST_RUNNER_D1_MODEL=../../coreai/out/d1_ane_prompt_split_fp16 \
-//     xcodebuild test -scheme D1Kit -destination platform=macOS      # MLX needs xcodebuild (its Metal shaders), not swift test
+//   cd ios/D1Kit && TEST_RUNNER_D1_MODEL=$PWD/../../coreai/out/d1_ane_prompt_split_fp16 \
+//     xcodebuild test -scheme D1Kit -destination platform=macOS -configuration Release ENABLE_TESTABILITY=YES      # MLX needs xcodebuild (its Metal shaders), not swift test
 // The top layers' weights download once (0.7 GB, TopWeights.fetch) to coreai/out/d1_top_8bit.safetensors, or D1_TOP.
 import CoreGraphics
 import Foundation

@@ -233,7 +233,7 @@ extension D1 {
             let best = take(top.logits(f.x, prompt, lora: lora)[g.slot], formsOf(g.slot)).max(axis: -1).argMax().item(Int.self)
             if g.not != nil ? best != target : best == g.gold { right += 1 }
         }
-        taught = Taught(set: set, prompt: prompt, lora: lora)
+        taught = Taught(set: set, prompt: prompt, lora: lora.fp16())
         loraOn = true
         Memory.clearCache()
         return TeachResult(positives: positives.count, negatives: negatives.count, boxed: boxed, prepSeconds: prep,
