@@ -10,8 +10,10 @@ import Foundation
 import MLX
 
 public enum TeachMode: Sendable, Equatable {
-    case newThing  // a yes/no and a box for "the object held up to the camera" (TEACH in coreai/questions.py)
+    case newThing(name: String)  // a yes/no and a box for it by its name, as the Mac asks (teach in coreai/questions.py)
     case sharpen(question: String, choice: String)  // one option of a choice question already asked
+
+    var isNewThing: Bool { if case .newThing = self { true } else { false } }
 }
 
 public struct TeachResult: Sendable {
@@ -55,10 +57,12 @@ extension D1 {
         Memory.clearCache()
     }
 
-    func questionSet(_ mode: TeachMode) throws -> PromptSet {
-        guard mode == .newThing else { return base }
-        if teachSet == nil { teachSet = try PromptSet("_teach") }
-        return teachSet!
+    /// The mode's questions: a new thing's by its name (the first time a name is used, its embeddings download), else the
+    /// default ones.
+    func questionSet(_ mode: TeachMode) async throws -> PromptSet {
+        guard case .newThing(let name) = mode else { return base }
+        if teachSet?.name != name { teachSet = (name, try await PromptSet.named(name)) }
+        return teachSet!.set
     }
 
     /// Layers 0...12 on the Neural Engine (or MLX): the stream [T, D] at its true scale, fp16, for one picture's pixels.
@@ -113,7 +117,7 @@ extension D1 {
                       progress: @escaping @Sendable (TeachProgress) -> Void = { _ in }) async throws -> TeachResult {
         guard let top else { throw D1Error("the top layers are not loaded") }
         guard positives.count >= 2, negatives.count >= 2 else { throw D1Error("need at least 2 frames with it and 2 without") }
-        let set = try questionSet(mode)
+        let set = try await questionSet(mode)
         let layout = set.layout
         let prompt = Top.prompt(set)
         func question(_ n: String) throws -> Layout.Question {
@@ -130,7 +134,7 @@ extension D1 {
             guard main.type == "choice", let i = main.keys?.firstIndex(of: c) else { throw D1Error("\(c) is not an option of \(q)") }
             target = i
         }
-        let box = mode == .newThing ? try question("thing_box") : nil
+        let box = mode.isNewThing ? try question("thing_box") : nil
         let grid = Grid(layout.edgeGrid)
         var forms: [Int: MLXArray] = [:]
         func formsOf(_ k: Int) -> MLXArray {  // [options, most forms] into the logits' columns, short rows repeating their first
@@ -149,8 +153,8 @@ extension D1 {
         let all = positives.map { ($0, true) } + negatives.map { ($0, false) }
         for (n, (px, positive)) in all.enumerated() {
             let x = try await stream(px, set, prompt)
-            var goals = [Goal(slot: main.slots[0], gold: positive ? target : (mode == .newThing ? 1 : nil),
-                              not: positive || mode == .newThing ? nil : others, soft: nil, weight: 1)]
+            var goals = [Goal(slot: main.slots[0], gold: positive ? target : (mode.isNewThing ? 1 : nil),
+                              not: positive || mode.isNewThing ? nil : others, soft: nil, weight: 1)]
             if let box {
                 // where base d1 sees it: there (yes) and each edge a narrow Gaussian over the grid (decide.py, sigma 1%).
                 // A frame with it but no box found teaches no box at all: untrained edges would draw one anywhere.

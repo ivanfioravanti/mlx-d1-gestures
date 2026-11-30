@@ -73,6 +73,35 @@ func edges(_ b: Box) -> [String: Double] { ["top": b.top, "bottom": b.bottom, "l
     }
 }
 
+/// d1's tokenizer in Swift against tokenizers': the same ids for " " + each name (export_app.py's names.json).
+@Test func tokenizerMatchesPython() throws {
+    struct Name: Decodable { let name: String; let ids: [Int] }
+    for n in try JSONDecoder().decode([Name].self, from: Data(contentsOf: fixtures.appendingPathComponent("names.json"))) {
+        #expect(Tokenizer.shared.encode(" " + n.name) == n.ids, "\(n.name)")
+    }
+    #expect(Tokenizer.clean("  red \t mug!? ") == "red mug" && Tokenizer.clean("pizza 🍕") == "pizza")
+    #expect(throws: D1Error.self) { try Tokenizer.shared.name(" ?! ") }
+    #expect(throws: D1Error.self) { try Tokenizer.shared.name("the big red ceramic coffee mug with a chipped handle") }
+}
+
+/// A name put into its bundled set (its tokens, their embeddings from Hugging Face) gives Python's own prompt for the
+/// named questions, bit for bit, at the same positions.
+@Test func namedPromptMatchesPython() async throws {
+    struct Named: Decodable { let name: String; let file: String; let ids: [Int]; let inputTokens: Int; let pos: [Int] }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    for n in try decoder.decode([Named].self, from: Data(contentsOf: fixtures.appendingPathComponent("named.json"))) {
+        #expect(try Tokenizer.shared.name(n.name) == n.ids)
+        let set = try await PromptSet.named(n.name)
+        #expect(set.layout.inputTokens == n.inputTokens && set.layout.slots.map { $0.pos! } == n.pos, "\(n.name) layout")
+        for k in ["text", "attend", "slots"] {
+            let want = try Data(contentsOf: fixtures.appendingPathComponent("\(n.file)_\(k).f16"))
+            #expect(set.raw[k]!.withUnsafeBytes { Data($0) } == want, "\(n.name) \(k)")
+            #expect(flatten(set.inputs[k]!) == set.raw[k]!.map { Float($0) }, "\(n.name) \(k) NDArray")
+        }
+    }
+}
+
 /// coreai_backend.py's crop arithmetic.
 @Test func cropAndUncrop() {
     let full = Box(top: 0, bottom: 1, left: 0, right: 1)

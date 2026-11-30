@@ -35,14 +35,14 @@ func teachD1(_ c: D1.Compute) async throws -> D1 {
 extension D1 {
     /// The answers with nothing taught but through the taught path (Neural Engine to layer 12, then MLX, no LoRA).
     func untaught(_ image: CGImage, _ mode: TeachMode) async throws -> Answers {
-        let set = try questionSet(mode)
+        let set = try await questionSet(mode)
         let p = Top.prompt(set)
         let x = try await stream(Frame.pixels(image), set, p)
         return set.layout.readout(top!.paddedLogits(x, p, lora: nil, rows: set.layout.rows))
     }
 }
 
-struct TeachFixture: Decodable { let name: String; let mlx: [String: Want] }
+struct TeachFixture: Decodable { let name: String; let thing: String; let mlx: [String: Want] }
 
 func flipped(_ img: CGImage) -> CGImage {
     let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -57,17 +57,18 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
 }
 
 /// With nothing taught, Neural Engine (or MLX) layers 0...12 + MLX (13...23, 8-bit) gives MLX's own answers: the default questions
-/// on the parity frames and TEACH on the teach frames (same choices, probabilities within 0.05, box edges within 0.03).
+/// on the parity frames and the set named "robot" and "phone" on the teach frames (same choices, probabilities within
+/// 0.05, box edges within 0.03).
 @Test(arguments: teachBackends) func taughtPathMatchesMlx(_ backend: D1.Compute) async throws {
     let d1 = try await teachD1(backend)
     let base = TeachMode.sharpen(question: "hand", choice: "ok")  // any sharpen: the default questions
     var cases: [(String, TeachMode, [String: Want])] = try load().map { ($0.name, base, $0.mlx) }
-    let teach = try JSONDecoder().decode([TeachFixture].self, from: Data(contentsOf: fixtures.appendingPathComponent("teach.json")))
-    cases += teach.map { ($0.name, .newThing, $0.mlx) }
+    let teach = try JSONDecoder().decode([TeachFixture].self, from: Data(contentsOf: fixtures.appendingPathComponent("teach_named.json")))
+    cases += teach.map { ($0.name, .newThing(name: $0.thing), $0.mlx) }
     for (name, mode, want) in cases {
         let t = Date()
         let got = try await d1.untaught(image(name), mode)
-        var line = "\(name): \(Int(Date().timeIntervalSince(t) * 1000)) ms"
+        var line = "\(name)\(mode.isNewThing ? " \(mode)" : ""): \(Int(Date().timeIntervalSince(t) * 1000)) ms"
         for (q, w) in want {
             if w.type == "box" {
                 let b = try #require(got.boxes[q])
@@ -93,15 +94,16 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
     }
 }
 
-/// Teach a new thing: the robot (held up or not, base d1 says no) is it, people and other things are not. After training,
-/// LoRA on: yes on the robot frames, no on the others; LoRA off: base d1 again.
+/// Teach a new thing by its name: "robot" on the robot frames, not on people and other things (yournal: a phone held up).
+/// After training, LoRA on: yes on the robot frames, no on the others; LoRA off: base d1's own answer to the named question.
 @Test(arguments: teachBackends) func teachLearnsANewThing(_ backend: D1.Compute) async throws {
     let d1 = try await teachD1(backend)
+    let robotMode = TeachMode.newThing(name: "robot")
     let robot = image("teach_reachy")
     let pos = [robot, flipped(robot), crop(robot, 0, 0, 0.85, 0.85), crop(robot, 0.15, 0.1, 0.85, 0.9)]
     let neg = ["teach_ivan", "teach_lux", "teach_yournal", "teach_mlx-learn"].map(image)
-    let before = try await d1.untaught(robot, .newThing).choices["thing"]!.probabilities[0]
-    let r = try await d1.teach(.newThing, positives: pos.map { Frame.pixels($0) }, negatives: neg.map { Frame.pixels($0) }) { p in
+    let before = try await d1.untaught(robot, robotMode).choices["thing"]!.probabilities[0]
+    let r = try await d1.teach(robotMode, positives: pos.map { Frame.pixels($0) }, negatives: neg.map { Frame.pixels($0) }) { p in
         if p.phase == "training", p.done % 5 == 0 || p.done == p.total { print("step \(p.done)/\(p.total) loss \(String(format: "%.3f", p.loss ?? 0))") }
     }
     print(String(format: "trained: %d+ %d- (%d boxed), frames %.1f s, training %.1f s, loss %.3f, %.0f%% right",
@@ -117,11 +119,11 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
         let y = on.answers.choices["thing"]!.probabilities[0], y0 = off.answers.choices["thing"]!.probabilities[0]
         let b = on.answers.boxes["thing_box"]!
         print(String(format: "%@: LoRA on yes %.3f box found %.2f (%d ms) | off yes %.3f (%d ms)", name, y, b.found, Int(on.ms), y0, Int(off.ms)))
-        #expect(on.lora == true && off.lora == false && on.inputTokens == 612)
+        #expect(on.lora == true && off.lora == false && on.inputTokens == 598)  // "robot": 1 token
         #expect((y > 0.5) == want, "\(name): yes \(y)")
         if !want { #expect(b.box == nil, "\(name): a box") }  // the robot frames' boxes: only if base d1 found them (r.boxed)
     }
-    let off = try await d1.untaught(robot, .newThing).choices["thing"]!.probabilities[0]
+    let off = try await d1.untaught(robot, robotMode).choices["thing"]!.probabilities[0]
     #expect(abs(off - before) < 1e-6, "LoRA off must be base d1")
     await d1.forget()
     #expect(try await d1.decide(robot).lora == nil)
@@ -141,15 +143,15 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
     #expect(a.inputTokens == 578 && a.answers.boxes["hand_box"] != nil)
 }
 
-/// Teach a held-up thing base d1 already boxes (yournal): every positive frame boxed, the box learned where base d1 put
+/// Teach a held-up thing base d1 already boxes (yournal's phone): every positive frame boxed, the box learned where base d1 put
 /// it (edges within 0.05 with the LoRA on), and nothing found on the other pictures.
 @Test(arguments: teachBackends) func teachLearnsAHeldThingWithItsBox(_ backend: D1.Compute) async throws {
     let d1 = try await teachD1(backend)
     let held = image("teach_yournal")
     let pos = [held, crop(held, 0, 0, 0.9, 0.9), crop(held, 0.1, 0.1, 0.9, 0.9)]
     let neg = ["teach_ivan", "teach_lux", "teach_reachy", "teach_mlx-learn"].map(image)
-    let base = try #require(try await d1.untaught(held, .newThing).boxes["thing_box"]?.box)
-    let r = try await d1.teach(.newThing, positives: pos.map { Frame.pixels($0) }, negatives: neg.map { Frame.pixels($0) })
+    let base = try #require(try await d1.untaught(held, .newThing(name: "phone")).boxes["thing_box"]?.box)
+    let r = try await d1.teach(.newThing(name: "phone"), positives: pos.map { Frame.pixels($0) }, negatives: neg.map { Frame.pixels($0) })
     print(String(format: "held: %d boxed, training %.1f s, %.0f%% right", r.boxed, r.trainSeconds, r.accuracy * 100))
     #expect(r.boxed == pos.count && r.accuracy == 1)
     let a = try await d1.decide(held).answers

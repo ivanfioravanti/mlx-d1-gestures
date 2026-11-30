@@ -43,7 +43,8 @@ prompt fits (640 tokens, 16 answer slots, 1152 readout tokens).
 Open **Teach d1** under the answers to train a LoRA on the phone itself, as the Mac page's Teach d1 live does:
 
 - **New thing**: type its name, hold it up to the camera, and capture frames with it (**+ With it**, **×8** for 8 frames in
-  1.6 s while you move it) and without it (**+ Without**: an empty hand, other things), at least 2 of each, up to 30.
+  1.6 s while you vary angle and distance) and without it (**+ Without**: other things held up, the empty scene), at
+  least 2 of each, up to 30.
   **Train LoRA**, and d1 answers a new yes/no for it, with its box labelled with the name you typed.
 - **Sharpen a choice**: pick Hand or Face and one of its options, capture frames of it and of anything else, and train.
 
@@ -58,11 +59,16 @@ the layers above it. After training every decision takes the same route, the LoR
 of [LiquidAI/d1-2B-MLX-8bit](https://huggingface.co/LiquidAI/d1-2B-MLX-8bit): opening Teach the first time downloads just
 those tensors from that repo (0.7 GB, HTTP range requests, `TopWeights`), into Application Support.
 
-A new thing is asked as "Is the person holding up an object in front of the camera?" and "Where is the object the
-person is holding up in front of the camera?": the app has no tokenizer, so the name you type is a label, and the LoRA
-learns which object counts. Base d1 finds the held object's box, and that box is what the LoRA learns; a frame where
-base d1 finds no box teaches no box. The question set (`TEACH` in coreai/questions.py: the default questions minus the
-hand box, plus those two) fits the export, 612 of its 640 prompt tokens, so the models are the same. Teach needs the
+A new thing is asked by the name you type, as the Mac asks it: "Is there a <name> visible in the image?" and "Where is
+the <name>?". Base d1 finds its box where it can, and that box is what the LoRA learns; a frame where base d1 finds no
+box teaches no box. The question set (`teach(name)` in coreai/questions.py: the default questions minus the hand box,
+plus those two) fits the export, at most 612 of its 640 prompt tokens, so the models are the same. The app bundles
+that set once per name length, 1 to 8 tokens, with a placeholder name (`prompt_teach1…8/`, `d1_teach1…8.json`, from
+`export_app.py`), and splits the name with d1's own tokenizer (`Tokenizer` in `Name.swift`, from `tokenizer.bin`); the
+name's token embeddings (8 KB each) come from the fp16 table in
+[ivanfioravanti/d1-2B-gestures-CoreAI](https://huggingface.co/ivanfioravanti/d1-2B-gestures-CoreAI) with HTTP range
+requests the first time a name is used, kept in Application Support, and take the placeholder's place: the prompt is
+the one Python makes for that name, bit for bit. A name longer than 8 tokens is refused (a few words fit). Teach needs the
 Neural Engine model or MLX; on the Core AI GPU model the panel offers to switch. On MLX the layers 0–12 run in MLX too
 (the same stream, nothing more to download), and the training above them is the same; on an M5 Max 8 frames take 0.4 s
 to read and 3.7 s to train, and a decision 63 ms with the LoRA off, 86 ms with it on.
@@ -74,7 +80,7 @@ On an M5 Max (Release): 8 frames train in about 4 s; a decision takes about 150 
   processor does (PIL's bicubic, ported bit-exact), `D1` runs the .aimodel (or its pieces) with the bundled prompt
   inputs, and `Layout.readout` is mlx-vlm's readout (choices, boxes, calibration) on the logits, driven by `d1.json`. `Top` is
   the text layers and the readout in MLX, `Vision` the vision tower and projector in MLX (with them, layers 0–12),
-  `Teach` the training, `TopWeights` the top layers' download.
+  `Teach` the training, `TopWeights` the top layers' download, `Name` a new thing's name in its questions.
 - `D1Gestures/`: the SwiftUI app (`project.yml`; the Xcode project is generated, not committed).
 
 The entitlements ask for the increased memory limit and extended virtual addressing, for the 3.1 GB of weights. A
@@ -103,9 +109,12 @@ cd ios/D1Kit && TEST_RUNNER_D1_MODEL=$PWD/../../coreai/out/d1_ane_prompt_split_f
 frames against MLX end to end (same choices, probabilities within 0.05, box edges within 0.03), and every Teach test
 again with layers 0–12 in MLX.
 
-They check that the Neural Engine + MLX route with no LoRA gives MLX's own answers (both question sets, all frames), and
-that training learns: a robot base d1 says no to becomes yes (0.99) while the other pictures go to no (0.02 or less),
-a held object keeps its box (within 0.002 of base d1's), and a smiling face sharpened as "surprised" reads surprised. On an
+They check that d1's tokenizer in Swift gives tokenizers' ids for 40 names, that a name put into its bundled set is
+Python's own prompt for it bit for bit, that the Neural Engine + MLX route with no LoRA gives MLX's own answers (the
+default questions, and the set named "robot" and "phone" on the teach frames), and that training learns: "robot" (base
+d1 already says yes on the robot frames, 0.96–0.97, and 0.01–0.09 on the others, a phone held up included) becomes 0.99
+there and 0.001 or less elsewhere, a held "phone" keeps its box (within 0.002 of base d1's), and a smiling face
+sharpened as "surprised" reads surprised. The name's embeddings download on first use (8 KB a token). On an
 M5 Max: GPU 5 / 5 frames at ~50 ms, Neural Engine (4 pieces) 4 / 5 at ~180 ms. The Neural Engine's miss is the uniform
 gray frame, the same one as in the main README, marked as a known issue.
 

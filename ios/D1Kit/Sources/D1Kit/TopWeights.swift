@@ -59,9 +59,9 @@ public enum TopWeights {
         try FileManager.default.moveItem(at: tmp, to: file)
     }
 
-    /// `count` bytes of the file from `offset`, checking the server sent exactly those (206).
-    static func range(_ offset: Int64, _ count: Int64) async throws -> Data {
-        var req = URLRequest(url: source)
+    /// `count` bytes of the file (`url`) from `offset`, checking the server sent exactly those (206).
+    static func range(_ offset: Int64, _ count: Int64, of url: URL = source) async throws -> Data {
+        var req = URLRequest(url: url)
         req.setValue("bytes=\(offset)-\(offset + count - 1)", forHTTPHeaderField: "Range")
         for attempt in 0..<3 {
             do {

@@ -26,6 +26,7 @@ public struct Layout: Decodable, Sendable {
     let slots: [Slot]
     let edgeGrid: EdgeGrid
     let tables: [String: [[Double]]]
+    let nameSpans: [Int]?  // Teach sets: where in the prompt's text the thing's name starts, once per question naming it
 
     public static func bundled(_ name: String = "d1") throws -> Layout {
         let url = Bundle.module.url(forResource: name, withExtension: "json")!

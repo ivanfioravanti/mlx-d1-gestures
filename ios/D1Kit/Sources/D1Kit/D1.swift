@@ -13,26 +13,32 @@ public struct Decision: Sendable {
     public var lora: Bool?  // after Teach: whether this decision had the LoRA on (nil: nothing taught)
 }
 
-/// One question set's prompt inputs (prompt<suffix>/*.f16) and readout layout (d1<suffix>.json).
+/// One question set's prompt inputs (prompt<suffix>/*.f16) and readout layout (d1<suffix>.json). A file missing there
+/// is shared by the sets of the same name without the number (the Teach sets' head: prompt_teach/head.f16).
 struct PromptSet {
     let layout: Layout
-    let inputs: [String: NDArray]
-    let raw: [String: [Float16]]  // the same, for MLX
+    var inputs: [String: NDArray]
+    var raw: [String: [Float16]]  // the same, for MLX
 
     init(_ suffix: String) throws {
         layout = try Layout.bundled("d1" + suffix)
         var inputs: [String: NDArray] = [:], raw: [String: [Float16]] = [:]
+        let shared = "prompt" + suffix.trimmingCharacters(in: .decimalDigits)
         for (name, shape) in layout.prompt {
-            let url = Bundle.module.url(forResource: name, withExtension: "f16", subdirectory: "prompt" + suffix)!
+            let url = Bundle.module.url(forResource: name, withExtension: "f16", subdirectory: "prompt" + suffix)
+                ?? Bundle.module.url(forResource: name, withExtension: "f16", subdirectory: shared)!
             let data = try Data(contentsOf: url)
             guard data.count == shape.reduce(1, *) * 2 else { throw D1Error("prompt\(suffix)/\(name).f16 is not \(shape) fp16") }
-            var a = NDArray(shape: shape, scalarType: .float16)
-            let v = a.mutableView(as: Float16.self)
-            v.withUnsafeMutablePointer { ptr, _, _ in data.withUnsafeBytes { src in _ = memcpy(ptr, src.baseAddress!, data.count) } }
-            inputs[name] = a
             raw[name] = data.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+            inputs[name] = PromptSet.array(raw[name]!, shape)
         }
         self.inputs = inputs; self.raw = raw
+    }
+
+    static func array(_ v: [Float16], _ shape: [Int]) -> NDArray {
+        var a = NDArray(shape: shape, scalarType: .float16)
+        a.mutableView(as: Float16.self).withUnsafeMutablePointer { ptr, _, _ in v.withUnsafeBufferPointer { ptr.update(from: $0.baseAddress!, count: v.count) } }
+        return a
     }
 }
 
@@ -45,7 +51,7 @@ public actor D1 {
     var input: NDArray
     var prompt: [String: NDArray] = [:]
     let base: PromptSet
-    var teachSet: PromptSet?  // loaded on first use
+    var teachSet: (name: String, set: PromptSet)?  // the last new thing's questions (PromptSet.named)
     var top: Top?  // layers 13...23 in MLX (Teach), once their weights are here; with .mlx the whole model
     var basePrompt: Top.Prompt?  // .mlx: the default questions' MLX constants
     var taught: Taught?  // what Teach trained; while set, decisions run layers 0...12 (Neural Engine, or MLX) then MLX

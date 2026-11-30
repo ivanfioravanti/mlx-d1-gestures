@@ -55,7 +55,7 @@ extension Live {
         guard canTrain else { return }
         training = true
         defer { training = false }
-        let mode: TeachMode = teachMode == .newThing ? .newThing : .sharpen(question: sharpenQuestion, choice: sharpenChoice)
+        let mode: TeachMode = teachMode == .newThing ? .newThing(name: thingName) : .sharpen(question: sharpenQuestion, choice: sharpenChoice)
         let pos = positives, neg = negatives, t = Date()
         let tick = Task { @MainActor in  // the clock while it trains
             while !Task.isCancelled, training {
@@ -142,7 +142,8 @@ struct TeachPanel: View {
         if live.teachMode == .newThing {
             TextField("What is it? (my badge, a mug, a logo)", text: $live.thingName)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-            Text("Hold it up to the camera: d1 learns which object counts, and where it is.").font(.caption2).foregroundStyle(.tertiary)
+            Text("With it: hold it up, vary angle and distance. Without it: hold up other things too, and show the empty scene.")
+                .font(.caption2).foregroundStyle(.tertiary)
         } else {
             HStack {
                 Picker("Question", selection: $live.sharpenQuestion) { Text("Hand").tag("hand"); Text("Face").tag("face") }

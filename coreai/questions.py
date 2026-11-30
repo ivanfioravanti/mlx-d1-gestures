@@ -19,10 +19,11 @@ QUESTIONS = {
 }
 
 # The set the iPhone / iPad app asks while it learns a new thing (Teach d1): the default questions minus the hand box,
-# plus a yes/no and a box for the thing, so the prompt still fits the export (612 of 640 tokens, 13 of 16 slots). The
-# thing is "the object held up to the camera": base d1 already finds that (its box is the training target), and the
-# LoRA learns which object counts. The name the user types is only a label; the app has no tokenizer.
-TEACH = {k: v for k, v in QUESTIONS.items() if k != "hand_box"} | {
-    "thing": {"type": "noul", "instructions": "Is the person holding up an object in front of the camera?"},
-    "thing_box": {"type": "box", "instructions": "Where is the object the person is holding up in front of the camera?"},
-}
+# plus the Mac's yes/no and box for the thing by its name (decide.py train_live_lora), so the prompt still fits the export
+# (612 of 640 tokens with a name of 8 tokens, the most the app takes; 13 of 16 slots). The app gets this set once per
+# name length, with a placeholder name (export_app.py), and puts the name's own embeddings in its place.
+def teach(name):
+    return {k: v for k, v in QUESTIONS.items() if k != "hand_box"} | {
+        "thing": {"type": "noul", "instructions": f"Is there a {name} visible in the image?"},
+        "thing_box": {"type": "box", "instructions": f"Where is the {name}?"},
+    }
