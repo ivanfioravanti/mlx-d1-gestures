@@ -45,6 +45,7 @@ final class Live {
     var capturing = false
     var training = false
     var teachStatus = ""
+    var teachOpen = false  // the Teach panel open: the bars step aside so its buttons fit on screen
     var topProgress: Double?  // the trainable layers' download, 0...1
     var topReady = false
     var taughtName: String?  // what the LoRA learned ("thing" tile and box label); nil: nothing taught
@@ -236,6 +237,7 @@ struct Stage: View {
 
 struct Side: View {
     let live: Live
+    @AppStorage("d1-all-bars") private var allBars = false  // default: each question's 3 likeliest choices
 
     var body: some View {
         let a = live.decision?.answers
@@ -244,10 +246,15 @@ struct Side: View {
                 headline("hand", a?.choices["hand"], HAND)
                 headline("face", a?.choices["face"], FACE)
             }
-            if !live.off.contains("hand") {
-                bars(a?.choices["hand"], HAND, order: ["thumbs_up", "thumbs_down", "ok", "peace", "open_palm", "pointing", "fist", "none"])
+            if !live.teachOpen {
+                if !live.off.contains("hand") {
+                    bars(a?.choices["hand"], HAND, order: ["thumbs_up", "thumbs_down", "ok", "peace", "open_palm", "pointing", "fist", "none"])
+                }
+                if !live.off.contains("face") { bars(a?.choices["face"], FACE, order: ["smile", "sad", "surprised", "neutral"]) }
+                if !live.off.contains("hand") || !live.off.contains("face") {
+                    Button(allBars ? "Top 3 only" : "All choices") { allBars.toggle() }.font(.caption).frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            if !live.off.contains("face") { bars(a?.choices["face"], FACE, order: ["smile", "sad", "surprised", "neutral"]) }
             if let name = live.taughtName { thing(name, a?.choices["thing"]) }
             HStack {
                 Picker("Backend", selection: Binding(get: { live.compute }, set: { c in Task { await live.select(c) } })) {
@@ -305,9 +312,11 @@ struct Side: View {
     }
 
     func bars(_ c: ChoiceAnswer?, _ labels: [String: String], order: [String]) -> some View {
-        VStack(spacing: 3) {
-            ForEach(order, id: \.self) { k in
-                let p = c.flatMap { c in c.keys.firstIndex(of: k).map { c.probabilities[$0] } } ?? 0
+        func prob(_ k: String) -> Double { c.flatMap { c in c.keys.firstIndex(of: k).map { c.probabilities[$0] } } ?? 0 }
+        let shown = allBars ? order : Array(order.enumerated().sorted { (prob($0.1), -$0.0) > (prob($1.1), -$1.0) }.prefix(3).map(\.1))  // ties: list order
+        return VStack(spacing: 3) {
+            ForEach(shown, id: \.self) { k in
+                let p = prob(k)
                 let top = c?.choice == k
                 HStack(spacing: 8) {
                     Text(labels[k] ?? k).font(.footnote).foregroundStyle(top ? .primary : .secondary).frame(width: 130, alignment: .leading).lineLimit(1)
@@ -317,6 +326,7 @@ struct Side: View {
                 .animation(.linear(duration: 0.15), value: p)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: shown)
     }
 
 }

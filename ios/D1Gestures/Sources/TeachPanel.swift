@@ -102,10 +102,9 @@ extension Live {
 
 struct TeachPanel: View {
     @Bindable var live: Live
-    @State private var open = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
+        DisclosureGroup(isExpanded: $live.teachOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 if live.compute == .gpu {
                     Text("Teach runs on the Neural Engine model (its first layers feed the training) or MLX.").font(.caption).foregroundStyle(.secondary)
@@ -129,8 +128,8 @@ struct TeachPanel: View {
                 Text(live.taught ? live.teachStatus : "a LoRA trained here, on this device").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
-        .task(id: open && live.d1 != nil && live.compute != .gpu) {  // on opening, and once a switched model is ready
-            if open { await live.prepareTeach() }
+        .task(id: live.teachOpen && live.d1 != nil && live.compute != .gpu) {  // on opening, and once a switched model is ready
+            if live.teachOpen { await live.prepareTeach() }
         }
         .padding(10).background(Color.white.opacity(0.05), in: .rect(cornerRadius: 12))
     }
