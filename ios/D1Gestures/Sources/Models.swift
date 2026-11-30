@@ -101,7 +101,7 @@ enum Download {
                         "could not download \(url.lastPathComponent) (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0))"])
                 }
                 return (r.statusCode == 416 ? Data() : data, total)
-            } catch where attempt < 5 && !(error is CancellationError) {
+            } catch where attempt < 5 && !Task.isCancelled {
                 try await Task.sleep(for: .seconds(2 * attempt))
             }
         }

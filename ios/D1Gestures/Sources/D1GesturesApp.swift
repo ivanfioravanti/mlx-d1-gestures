@@ -34,6 +34,8 @@ final class Live {
     let camera = Camera()
     private(set) var d1: D1?
     private var loop: Task<Void, Never>?
+    private var loading: Task<Void, Never>?  // the download and start of `compute`'s model; a switch cancels it
+    var hot = false  // the device's thermal state serious or critical: iOS slows the chips down
 
     // Teach d1 (TeachPanel): frames with and without the thing, the LoRA trained from them, and whether it is on
     var teachMode = TeachKind.newThing
@@ -54,7 +56,8 @@ final class Live {
 
     func start() async {
         UIApplication.shared.isIdleTimerDisabled = true  // the download and the first start both need d1 open
-        await load()
+        loading = Task { await load() }
+        await loading?.value
     }
 
     /// The camera opens only once a model is ready to read it.
@@ -69,9 +72,11 @@ final class Live {
         guard c != compute || d1 == nil else { return }
         compute = c
         loop?.cancel(); loop = nil
+        loading?.cancel()  // a download still running for the previous choice stops (its .part stays, to resume)
         d1 = nil; decision = nil  // one model in memory at a time
         taught = false; taughtName = nil; topReady = false  // a new model knows nothing taught
-        await load()
+        loading = Task { await load() }
+        await loading?.value
     }
 
     private func load() async {
@@ -102,6 +107,7 @@ final class Live {
             status = String(format: "%@ ready in %.1f s", c.label, Date().timeIntervalSince(t))
             run(m)
         } catch {
+            guard c == compute else { return }  // cancelled by a switch
             status = "\(c.label): \(error.localizedDescription)"
         }
     }
@@ -124,6 +130,7 @@ final class Live {
                     let r = try await m.decide(img)
                     if Task.isCancelled { break }
                     decision = r
+                    hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
                     size = CGSize(width: img.width, height: img.height)
                     n += 1
                     let dt = Date().timeIntervalSince(t1)
@@ -338,7 +345,7 @@ struct Stats: View {
     var body: some View {
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                tile("ms per decision", live.decision.map { "\(Int($0.ms.rounded()))" })
+                tile(live.hot ? "ms per decision · hot" : "ms per decision", live.decision.map { "\(Int($0.ms.rounded()))" })
                 tile("decisions / s", live.rate > 0 ? String(format: "%.1f", live.rate) : nil)
             }
             GridRow {
