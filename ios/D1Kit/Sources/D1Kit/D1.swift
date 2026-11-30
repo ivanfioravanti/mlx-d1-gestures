@@ -75,13 +75,17 @@ public actor D1 {
         }
     }
 
-    /// One piece's "main", specialised. A cached compile can go bad (iOS purges caches under storage pressure, which can
-    /// leave an entry that no longer loads: a nil error from loadFunction); then its entry is deleted and it is compiled again, once.
+    /// One piece's "main", specialised. The compile is kept `.persistent` (Application Support): the `.default` policy
+    /// puts it in Caches, which iOS empties under storage pressure, and then every start compiled the Neural Engine
+    /// pieces again (minutes). Only an OS update drops it now. A cached compile that no longer loads (a nil error from
+    /// loadFunction) has its entry deleted and is compiled again, once.
     static func function(_ p: URL, _ options: SpecializationOptions) async throws -> InferenceFunction {
         for attempt in 0..<2 {
             do {
-                let m = try await AIModel.specialize(contentsOf: p, options: options, cache: .default, cachePolicy: .default)
+                let t = Date()
+                let m = try await AIModel.specialize(contentsOf: p, options: options, cache: .default, cachePolicy: .persistent)
                 guard let f = try m.loadFunction(named: "main") else { throw D1Error("\(p.lastPathComponent) has no main function") }
+                if D1.timing { print(String(format: "d1 %@ ready in %.1f s (seconds: cached; a minute or more: compiled)", p.lastPathComponent, Date().timeIntervalSince(t))) }
                 return f
             } catch let e as D1Error { throw e } catch {
                 if D1.timing { print("d1 \(p.lastPathComponent) attempt \(attempt) failed: \(String(reflecting: error))") }

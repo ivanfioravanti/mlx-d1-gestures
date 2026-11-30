@@ -90,7 +90,7 @@ final class Live {
                 }
             }
             guard c == compute else { return }
-            status = c == .neuralEngine ? "Preparing the Neural Engine: about a minute the very first time, then a second…" : "Preparing the GPU…"
+            status = c == .neuralEngine ? "Preparing the Neural Engine: a few minutes the first time and after an iOS update, then seconds…" : "Preparing the GPU…"
             preparing = true
             defer { preparing = false }
             let t = Date()

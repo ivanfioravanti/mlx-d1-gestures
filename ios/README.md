@@ -14,8 +14,9 @@ cd ios/D1Gestures && xcodegen generate && open D1Gestures.xcodeproj
 Pick your team under Signing & Capabilities and run it on the device, in landscape or portrait (in portrait d1 sees
 the frame letterboxed into its 16:9 input, so hands and faces are smaller to it). The first launch downloads the
 Neural Engine model from [Hugging Face](https://huggingface.co/ivanfioravanti/d1-2B-gestures-CoreAI) (3.3 GB, keep the
-app open), and the first start on the Neural Engine compiles it for about a minute; after that it starts in about a
-second. The Neural Engine is the default; the GPU is one tap away and downloads its own model the first time.
+app open), and the first start on the Neural Engine compiles it (a few minutes on an iPhone or iPad); the compile is kept
+in Application Support (`cachePolicy: .persistent`, not the purgeable Caches default), so later starts take seconds
+until the next iOS update. The Neural Engine is the default; the GPU is one tap away and downloads its own model the first time.
 
 The Neural Engine model comes in 4 pieces (`d1_ane_prompt_split_fp16/part0…3.aimodel`, run in order, the LM stream
 passed from one to the next): iOS's Neural Engine compiler fails on the whole 3.1 GB function ("Could not retrieve data
