@@ -9,7 +9,7 @@ public enum TopWeights {
         if name == "language_model.model.embedding_norm.weight" { return true }
         let p = "language_model.model.layers."
         guard name.hasPrefix(p), let i = Int(name.dropFirst(p.count).prefix { $0.isNumber }) else { return false }
-        return i >= Top.first && i < Top.first + Top.kinds.count
+        return i >= Top.first && i < Top.kinds.count
     }
 
     /// Downloads the tensors into `file` (moved into place only once complete); `progress(bytes, total)`.

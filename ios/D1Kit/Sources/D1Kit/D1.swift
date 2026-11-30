@@ -1,14 +1,16 @@
-// d1-2B's decision pass on Core AI: a picture and the questions in, their answers out (one forward pass, no tokens).
+// d1-2B's decision pass on Core AI, or all in MLX: a picture and the questions in, their answers out (one forward
+// pass, no tokens).
 // The questions are the bundled prompt inputs (prompt/*.f16, coreai/export_app.py), not part of the model.
 import CoreAI
 import CoreGraphics
 import Foundation
+import MLX
 
 public struct Decision: Sendable {
     public let answers: Answers
     public let ms: Double  // the whole decision: pixels, model, readout
     public var inputTokens = 0
-    public var lora: Bool?  // after Teach: whether this decision had the LoRA on (nil: nothing taught, all on Core AI)
+    public var lora: Bool?  // after Teach: whether this decision had the LoRA on (nil: nothing taught)
 }
 
 /// One question set's prompt inputs (prompt<suffix>/*.f16) and readout layout (d1<suffix>.json).
@@ -35,24 +37,40 @@ struct PromptSet {
 }
 
 public actor D1 {
-    public enum Compute: String, Sendable, CaseIterable { case neuralEngine, gpu }
+    public enum Compute: String, Sendable, CaseIterable { case neuralEngine, gpu, mlx }  // mlx: no Core AI at all
 
     public nonisolated let layout: Layout
-    let fns: [InferenceFunction]  // one, or the pieces of a split export, run in order
+    let compute: Compute
+    let fns: [InferenceFunction]  // one, or the pieces of a split export, run in order (none for .mlx)
     var input: NDArray
     var prompt: [String: NDArray] = [:]
     let base: PromptSet
     var teachSet: PromptSet?  // loaded on first use
-    var top: Top?  // layers 13...23 in MLX (Teach), once their weights are here
-    var taught: Taught?  // what Teach trained; while set, decisions run the Neural Engine's layers 0...12 then MLX
+    var top: Top?  // layers 13...23 in MLX (Teach), once their weights are here; with .mlx the whole model
+    var basePrompt: Top.Prompt?  // .mlx: the default questions' MLX constants
+    var taught: Taught?  // what Teach trained; while set, decisions run layers 0...12 (Neural Engine, or MLX) then MLX
     var loraOn = true
 
     /// Specialises `model` (an .aimodel folder, or a folder of part0.aimodel ... partN.aimodel: the Neural Engine export in
     /// pieces, coreai/export_ane_split.py) for `compute`. The first time ever on a device this compiles it, which
     /// takes about a minute on the Neural Engine; Core AI caches the result, so later starts take about a second.
+    /// With .mlx, `model` is LiquidAI/d1-2B-MLX-8bit's whole model.safetensors, all of it run in MLX on the GPU.
     public init(model: URL, compute: Compute) async throws {
         base = try PromptSet("")
         layout = base.layout
+        self.compute = compute
+        input = NDArray(shape: [1, 3, layout.height, layout.width], scalarType: .float32)
+        prompt = base.inputs
+        if compute == .mlx {
+            fns = []
+            Memory.cacheLimit = 256 << 20  // as Teach: the weights are 2 GB, a decision's temporaries a few MB each
+            let top = try Top(url: model)
+            guard top.w["vision_tower.patchifier.weight"] != nil else { throw D1Error("\(model.lastPathComponent) has no vision tower") }
+            self.top = top
+            basePrompt = Top.prompt(base)
+            _ = try await decideTop([Float](repeating: 0, count: 3 * layout.height * layout.width), base, basePrompt!, lora: nil, start: Date())  // compiles the kernels
+            return
+        }
         let kind: ComputeUnitKind = compute == .gpu ? .gpu : .neuralEngine
         let options = SpecializationOptions(preferredComputeUnitKind: kind)
         if D1.timing { print("d1 compute units: available \(ComputeUnitKind.availableKinds), allowed \(options.allowedComputeUnitKinds), preferred \(String(describing: options.preferredComputeUnitKind))") }
@@ -67,8 +85,6 @@ public actor D1 {
             fs.append(try await D1.function(p, options))
         }
         fns = fs
-        input = NDArray(shape: [1, 3, layout.height, layout.width], scalarType: .float32)
-        prompt = base.inputs
         do { _ = try await logits() } catch {  // the first run pays the lazy set-up
             if D1.timing { print("d1 first run failed: \(String(reflecting: error))") }
             throw D1Error("the first run failed: \(error.localizedDescription)")
@@ -106,7 +122,8 @@ public actor D1 {
         func lap(_ i: Int) { let now = Date(); stages[i] += now.timeIntervalSince(mark) * 1000; mark = now }
         let px = Frame.pixels(image, width: layout.width, height: layout.height)
         lap(0)
-        if let taught { return try await decideTaught(px, taught, start: t) }
+        if let taught { return try await decideTop(px, taught.set, taught.prompt, lora: taught.lora, start: t) }
+        if let basePrompt { return try await decideTop(px, base, basePrompt, lora: nil, start: t) }
         setPixels(px)
         let out = try await run()
         lap(1)

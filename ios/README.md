@@ -1,8 +1,8 @@
 # d1 gestures on iPhone and iPad
 
 The same decision as the Mac page, on the device: the front camera in, hand gesture and facial expression out, with
-d1-2B on Core AI (the Neural Engine by default, or the GPU). No Python and no server: the pixels, the model and the
-readout are all Swift, and no frame leaves the device.
+d1-2B on Core AI (the Neural Engine by default, or the GPU) or on MLX (the GPU). No Python and no server: the pixels,
+the model and the readout are all Swift, and no frame leaves the device.
 
 Requires iOS / iPadOS 27, Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`),
 and a real device: Core AI is not in the Simulator. The model is 3.1 GB, so a recent Pro iPhone or an M-series iPad.
@@ -17,6 +17,15 @@ Neural Engine model from [Hugging Face](https://huggingface.co/ivanfioravanti/d1
 app open), and the first start on the Neural Engine compiles it (a few minutes on an iPhone or iPad); the compile is kept
 in Application Support (`cachePolicy: .persistent`, not the purgeable Caches default), so later starts take seconds
 until the next iOS update. The Neural Engine is the default; the GPU is one tap away and downloads its own model the first time.
+
+The third backend, **MLX GPU**, runs the whole pass in [MLX Swift](https://github.com/ml-explore/mlx-swift) on the GPU:
+the vision tower and projector (fp16) and all 24 text layers and the readout (8-bit), on
+[LiquidAI/d1-2B-MLX-8bit](https://huggingface.co/LiquidAI/d1-2B-MLX-8bit)'s own `model.safetensors`, the weights
+mlx-vlm runs on the Mac. No Core AI model is loaded with it. The first tap downloads that file (2.2 GB, once) into
+Application Support; the token embeddings in it stay on disk (the prompt comes embedded), so about 1.9 GB goes to the
+GPU. Nothing to compile: it starts in seconds. On an M5 Max (Release) a decision takes about 66 ms, against about 184 ms
+for the Core AI Neural Engine pieces, with MLX's own answers to rounding (probabilities within 0.006, box edges within
+0.001). Not measured on an iPhone or iPad yet.
 
 The Neural Engine model comes in 4 pieces (`d1_ane_prompt_split_fp16/part0…3.aimodel`, run in order, the LM stream
 passed from one to the next): iOS's Neural Engine compiler fails on the whole 3.1 GB function ("Could not retrieve data
@@ -54,7 +63,9 @@ person is holding up in front of the camera?": the app has no tokenizer, so the 
 learns which object counts. Base d1 finds the held object's box, and that box is what the LoRA learns; a frame where
 base d1 finds no box teaches no box. The question set (`TEACH` in coreai/questions.py: the default questions minus the
 hand box, plus those two) fits the export, 612 of its 640 prompt tokens, so the models are the same. Teach needs the
-Neural Engine model; on the GPU model the panel offers to switch.
+Neural Engine model or MLX; on the Core AI GPU model the panel offers to switch. On MLX the layers 0–12 run in MLX too
+(the same stream, nothing more to download), and the training above them is the same; on an M5 Max 8 frames take 0.4 s
+to read and 3.7 s to train, and a decision 63 ms with the LoRA off, 86 ms with it on.
 
 On an M5 Max (Release): 8 frames train in about 4 s; a decision takes about 150 ms (Neural Engine to layer 12 about
 113 ms, MLX layers 13–23 about 30 ms). Not measured on an iPhone or iPad yet.
@@ -62,7 +73,8 @@ On an M5 Max (Release): 8 frames train in about 4 s; a decision takes about 150 
 - `D1Kit/`: the Swift package, for iOS and macOS. `Frame` turns a picture into the model's input exactly as the Qwen3-VL
   processor does (PIL's bicubic, ported bit-exact), `D1` runs the .aimodel (or its pieces) with the bundled prompt
   inputs, and `Layout.readout` is mlx-vlm's readout (choices, boxes, calibration) on the logits, driven by `d1.json`. `Top` is
-  layers 13–23 and the readout in MLX, `Teach` the training, `TopWeights` their weights' download.
+  the text layers and the readout in MLX, `Vision` the vision tower and projector in MLX (with them, layers 0–12),
+  `Teach` the training, `TopWeights` the top layers' download.
 - `D1Gestures/`: the SwiftUI app (`project.yml`; the Xcode project is generated, not committed).
 
 The entitlements ask for the increased memory limit and extended virtual addressing, for the 3.1 GB of weights. A
@@ -83,8 +95,13 @@ downloads the top layers to `coreai/out/d1_top_8bit.safetensors`):
 
 ```bash
 cd ios/D1Kit && TEST_RUNNER_D1_MODEL=$PWD/../../coreai/out/d1_ane_prompt_split_fp16 \
+  TEST_RUNNER_D1_MLX=$(ls ~/.cache/huggingface/hub/models--LiquidAI--d1-2B-MLX-8bit/snapshots/*/model.safetensors) \
   xcodebuild test -scheme D1Kit -destination platform=macOS -configuration Release ENABLE_TESTABILITY=YES
 ```
+
+`D1_MLX` (the whole MLX model.safetensors, `hf download LiquidAI/d1-2B-MLX-8bit`) adds the MLX backend: the parity
+frames against MLX end to end (same choices, probabilities within 0.05, box edges within 0.03), and every Teach test
+again with layers 0–12 in MLX.
 
 They check that the Neural Engine + MLX route with no LoRA gives MLX's own answers (both question sets, all frames), and
 that training learns: a robot base d1 says no to becomes yes (0.99) while the other pictures go to no (0.02 or less),
@@ -93,5 +110,5 @@ M5 Max: GPU 5 / 5 frames at ~50 ms, Neural Engine (4 pieces) 4 / 5 at ~180 ms. T
 gray frame, the same one as in the main README, marked as a known issue.
 
 Debug switches (environment, e.g. `xcrun devicectl device process launch -e '{"D1_TIMING":"1"}' --console …`):
-`D1_TIMING=1` prints a per-stage breakdown every 30 decisions, `D1_COMPUTE=gpu` starts on the GPU,
+`D1_TIMING=1` prints a per-stage breakdown every 30 decisions (every decision on MLX), `D1_COMPUTE=gpu|mlx` starts on the Core AI GPU or MLX,
 `D1_MODEL_FOLDER=<folder>` loads another export already in the app's models/.

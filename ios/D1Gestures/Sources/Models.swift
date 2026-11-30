@@ -1,11 +1,13 @@
-// The two Core AI exports, downloaded from Hugging Face on first use into Application Support (not backed up). The
-// Neural Engine one comes in 4 pieces (coreai/export_ane_split.py): iOS's Neural Engine compiler can't take 3.1 GB at once.
+// The two Core AI exports and the MLX weights, downloaded from Hugging Face on first use into Application Support (not
+// backed up). The Neural Engine one comes in 4 pieces (coreai/export_ane_split.py): iOS's Neural Engine compiler can't
+// take 3.1 GB at once. MLX runs LiquidAI/d1-2B-MLX-8bit's own model.safetensors (2.2 GB), one file.
 import D1Kit
 import Foundation
 
 enum Models {
     static let repo = "ivanfioravanti/d1-2B-gestures-CoreAI"
     static func folder(_ c: D1.Compute) -> String {
+        if c == .mlx { return "d1-2B-MLX-8bit.safetensors" }
         if let f = ProcessInfo.processInfo.environment["D1_MODEL_FOLDER"] { return f }  // debugging: another export already in models/
         return c == .gpu ? "d1_gpu_prompt_fp16.aimodel" : "d1_ane_prompt_split_fp16"  // the questions are inputs (D1Kit prompt/)
     }
@@ -24,16 +26,21 @@ enum Models {
     }
 
     static func ready(_ c: D1.Compute) -> Bool {
-        files(c).allSatisfy { FileManager.default.fileExists(atPath: local(c).appendingPathComponent($0).path) }
+        if c == .mlx { return FileManager.default.fileExists(atPath: local(c).path) }
+        return files(c).allSatisfy { FileManager.default.fileExists(atPath: local(c).appendingPathComponent($0).path) }
     }
 
     /// The model folder, downloading what is missing; `progress(bytes, total)` over all of it (3.3 GB).
     static func fetch(_ c: D1.Compute, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> URL {
-        var dir = local(c)
+        var dir = c == .mlx ? local(c).deletingLastPathComponent() : local(c)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
+        if c == .mlx {
+            try FileManager.default.moveItem(at: try await Download.run(TopWeights.source, progress: progress), to: local(c))
+            return local(c)
+        }
         let missing = files(c).filter { !FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
         let sizes = try await Self.sizes(c)
         let total = missing.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) }

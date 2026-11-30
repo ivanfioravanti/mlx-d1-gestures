@@ -1,5 +1,6 @@
 // Fixtures: cd coreai && .venv/bin/python export_app.py (MLX's logits and answers on the parity frames).
 // End to end on this Mac: D1_MODEL=/path/d1_gpu_fp16.aimodel [D1_COMPUTE=gpu|neuralEngine] swift test
+// All in MLX: D1_MLX=/path/LiquidAI/d1-2B-MLX-8bit/model.safetensors (xcodebuild: MLX's Metal shaders, TeachTests.swift)
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -98,7 +99,17 @@ func edges(_ b: Box) -> [String: Double] { ["top": b.top, "bottom": b.bottom, "l
 /// probability within 0.05, box edges within 0.03).
 @Test(.enabled(if: ProcessInfo.processInfo.environment["D1_MODEL"] != nil)) func endToEndMatchesMlx() async throws {
     let env = ProcessInfo.processInfo.environment
-    let d1 = try await D1(model: URL(fileURLWithPath: env["D1_MODEL"]!), compute: D1.Compute(rawValue: env["D1_COMPUTE"] ?? "gpu")!)
+    try await matchesMlx(try await D1(model: URL(fileURLWithPath: env["D1_MODEL"]!), compute: D1.Compute(rawValue: env["D1_COMPUTE"] ?? "gpu")!))
+}
+
+/// The same, all of it in MLX Swift (vision, 24 layers, readout) on the weights mlx-vlm ran for the fixtures.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["D1_MLX"] != nil)) func mlxBackendMatchesMlx() async throws {
+    try await matchesMlx(try await D1(model: URL(fileURLWithPath: ProcessInfo.processInfo.environment["D1_MLX"]!), compute: .mlx))
+}
+
+func matchesMlx(_ d1: D1) async throws {
+    let env = ProcessInfo.processInfo.environment
+    var worstP = 0.0, worstEdge = 0.0
     for f in try load() {
         let r = try await d1.decide(image(f.name))
         var line = "\(f.name): \(Int(r.ms)) ms"
@@ -106,6 +117,7 @@ func edges(_ b: Box) -> [String: Double] { ["top": b.top, "bottom": b.bottom, "l
             if want.type == "choice" {
                 let c = try #require(r.answers.choices[name])
                 let dp = abs(c.probabilities[c.keys.firstIndex(of: want.choice!)!] - want.confidence!)
+                worstP = max(worstP, dp)
                 line += " | \(name) \(c.choice) \(String(format: "%.2f", c.confidence)) (MLX \(want.choice!) \(String(format: "%.2f", want.confidence!)))"
                 #expect(c.choice == want.choice, "\(f.name) \(name)")
                 // the Neural Engine's one known miss (README): a uniform gray frame, same answer, its probability off a bit more
@@ -116,6 +128,7 @@ func edges(_ b: Box) -> [String: Double] { ["top": b.top, "bottom": b.bottom, "l
                 #expect((b.box == nil) == (want.box == nil), "\(f.name) \(name) found")
                 if let bb = b.box, let w = want.box {
                     let e = edges(bb).map { abs($0.value - w[$0.key]!) }.max()!
+                    worstEdge = max(worstEdge, e)
                     line += " | \(name) edge \(String(format: "%.3f", e))"
                     #expect(e <= 0.03, "\(f.name) \(name) edge \(e)")
                 }
@@ -123,4 +136,5 @@ func edges(_ b: Box) -> [String: Double] { ["top": b.top, "bottom": b.bottom, "l
         }
         print(line)
     }
+    print(String(format: "worst: probability %.4f, box edge %.4f", worstP, worstEdge))
 }

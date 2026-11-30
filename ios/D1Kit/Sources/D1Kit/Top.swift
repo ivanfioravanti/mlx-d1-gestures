@@ -1,29 +1,33 @@
-// d1-2B's top text layers (13...23), its final norm and readout in MLX, on the GPU. They take the Neural Engine's stream
-// after layer 12 (the first two pieces of the split export) and can carry a LoRA, which Teach trains on the device.
+// d1-2B's text layers, its final norm and readout in MLX, on the GPU. The top ones (13...23) take the stream after
+// layer 12 (the first two pieces of the split export, or MLX's own: Vision.swift) and can carry a LoRA, which Teach
+// trains on the device.
 // The same math as coreai/d1_torch.py's language half and mlx-vlm's lfm3 (the 8-bit weights of LiquidAI/d1-2B-MLX-8bit).
 import Foundation
 import MLX
 
 final class Top: @unchecked Sendable {
     static let first = 13  // the first layer here: the split export's pieces 0 and 1 run layers 0...12
-    static let kinds: [Kind] = [.conv, .full, .conv, .sliding, .conv, .full, .conv, .sliding, .conv, .full, .conv]  // 13...23
+    static let kinds: [Kind] = [.conv, .conv, .full, .conv, .sliding, .conv, .full, .conv, .sliding, .conv, .full, .conv,  // 0...23,
+                                .sliding, .conv, .full, .conv, .sliding, .conv, .full, .conv, .sliding, .conv, .full, .conv]  // config's layer_types
     enum Kind { case conv, full, sliding }
     static let D = 2048, H = 16, Hk = 4, hd = 128, window = 256
     static let eps: Float = 1e-5, ts: Float = 32  // the Neural Engine carries the stream at 32x (d1_ane.py TS)
 
     let w: [String: MLXArray]
 
-    /// `url`: a safetensors file with at least the layers 13...23 and the final norm (TopWeights.fetch).
+    /// `url`: a safetensors file with at least the layers 13...23 and the final norm (TopWeights.fetch), or the whole
+    /// model.safetensors (vision tower and all 24 layers: D1's .mlx). The token embeddings stay on disk: the prompt
+    /// comes embedded (prompt/text.f16).
     init(url: URL) throws {
-        w = try loadArrays(url: url)
-        for i in 0..<Top.kinds.count { precondition(w[Top.key(i, "operator_norm.weight")] != nil, "\(url.lastPathComponent) lacks layer \(Top.first + i)") }
+        w = try loadArrays(url: url).filter { !$0.key.hasPrefix("language_model.model.embed_tokens.") }
+        for l in Top.first..<Top.kinds.count { precondition(w[Top.key(l, "operator_norm.weight")] != nil, "\(url.lastPathComponent) lacks layer \(l)") }
         eval(Array(w.values))
     }
 
-    static func key(_ i: Int, _ name: String) -> String { "language_model.model.layers.\(first + i).\(name)" }
+    static func key(_ l: Int, _ name: String) -> String { "language_model.model.layers.\(l).\(name)" }
 
     /// The modules a LoRA adapts (as the Mac's DEFAULT_TARGET_MODULES), "<layer>.<module>", with their (in, out) sizes.
-    lazy var targets: [(name: String, inDims: Int, outDims: Int)] = Top.kinds.indices.flatMap { i -> [(String, Int, Int)] in
+    lazy var targets: [(name: String, inDims: Int, outDims: Int)] = (Top.first..<Top.kinds.count).flatMap { i -> [(String, Int, Int)] in
         let mods = (Top.kinds[i] == .conv ? ["conv.in_proj", "conv.out_proj"]
                     : ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "self_attn.gate_proj"])
             + ["feed_forward.w1", "feed_forward.w2", "feed_forward.w3"]
@@ -42,9 +46,11 @@ final class Top: @unchecked Sendable {
         let pos: MLXArray      // the answer slots' positions [S] int32
         let head: MLXArray     // the readout tokens' embeddings [U, D] fp16
         let columns: Int       // U, the logits' padded width (Layout.columns)
+        let text: MLXArray     // the prompt's embeddings around the picture [T - 220, D] fp16 (MLX's own layers 0...12)
     }
 
-    static func prompt(layout: Layout, attend: [Float16], head: [Float16]) -> Prompt {
+    static func prompt(_ set: PromptSet) -> Prompt {
+        let layout = set.layout, attend = set.raw["attend"]!
         let T = layout.inputTokens, tMax = layout.prompt["attend"]![0]
         let full = MLXArray(attend, [tMax, tMax])[0 ..< T, 0 ..< T] .> Float16(0.5)
         let i = MLXArray(Int32(0) ..< Int32(T))
@@ -60,10 +66,11 @@ final class Top: @unchecked Sendable {
             return (MLXArray(c, [T, hd]), MLXArray(s, [T, hd]))
         }
         let pos = MLXArray(layout.slots.map { Int32($0.pos!) })
-        let U = layout.prompt["head"]![0]
+        let U = layout.prompt["head"]![0], text = layout.prompt["text"]!
         return Prompt(T: T, full: full, sliding: sliding,
                       rope: [.full: table(1_000_000, 0.5), .sliding: table(10_000, 1)],
-                      pos: pos, head: MLXArray(head, [U, D]), columns: U)
+                      pos: pos, head: MLXArray(set.raw["head"]!, [U, D]), columns: U,
+                      text: MLXArray(set.raw["text"]!, text)[0 ..< (T - Vision.tokens)])
     }
 
     /// A LoRA: per target module A [in, r] and B [r, out] (fp32), applied as x + scale (x A) B.
@@ -93,10 +100,18 @@ final class Top: @unchecked Sendable {
         return LoRA(names: targets.map(\.name), params: p, scale: alpha / Float(rank))
     }
 
-    /// The final hidden states at the answer slots, [S, D] fp32: `x` the stream [T, D] at its true scale (fp16).
+    /// The final hidden states at the answer slots, [S, D] fp32: `x` the stream after layer 12 [T, D] at its true scale (fp16).
     func hidden(_ x: MLXArray, _ p: Prompt, lora: [String: (MLXArray, MLXArray)]?, scale: Float) -> MLXArray {
-        var x = x.expandedDimensions(axis: 0)  // [1, T, D]
-        for (i, kind) in Top.kinds.enumerated() {
+        let x = run(x.expandedDimensions(axis: 0), p, Top.first..<Top.kinds.count, lora: lora, scale: scale)
+        let n = MLXFast.rmsNorm(x[0], weight: w["language_model.model.embedding_norm.weight"]!, eps: Top.eps)
+        return n[p.pos].asType(.float32)
+    }
+
+    /// The stream [1, T, D] (fp16) through text layers `layers`, with a LoRA on the ones it adapts.
+    func run(_ x: MLXArray, _ p: Prompt, _ layers: Range<Int>, lora: [String: (MLXArray, MLXArray)]?, scale: Float) -> MLXArray {
+        var x = x
+        for i in layers {
+            let kind = Top.kinds[i]
             func W(_ n: String) -> MLXArray { w[Top.key(i, n)]! }
             func lin(_ h: MLXArray, _ m: String) -> MLXArray {
                 let y = quantizedMM(h, W(m + ".weight"), scales: W(m + ".scales"), biases: W(m + ".biases"),
@@ -135,8 +150,7 @@ final class Top: @unchecked Sendable {
             let m = lin(g * sigmoid(g) * lin(f, "feed_forward.w3"), "feed_forward.w2")
             x = x + MLXFast.rmsNorm(m, weight: W("post_ffn_norm.weight"), eps: Top.eps)
         }
-        let n = MLXFast.rmsNorm(x[0], weight: w["language_model.model.embedding_norm.weight"]!, eps: Top.eps)
-        return n[p.pos].asType(.float32)
+        return x
     }
 
     /// The readout logits [S, U] (fp32) for the slots.

@@ -2,9 +2,9 @@
 // caught with and without the thing, as decide.py's train_live_lora does on the Mac (rank 8, alpha 16, AdamW 2e-4 with
 // warm-up and cosine decay, gradients accumulated over 4 frames, clipped at 1, 5 epochs).
 //
-// The Neural Engine runs layers 0...12 (pieces 0 and 1 of the split export) once per frame; their stream is kept, and
-// only the layers above it learn, so training never touches the Neural Engine. Afterwards every decision runs the same
-// way: Neural Engine to layer 12, then MLX with the LoRA on or off (a 0 ms switch).
+// The Neural Engine runs layers 0...12 (pieces 0 and 1 of the split export; with .mlx, MLX runs them) once per frame;
+// their stream is kept, and only the layers above it learn, so training never touches the Neural Engine. Afterwards
+// every decision runs the same way: to layer 12, then MLX with the LoRA on or off (a 0 ms switch).
 import CoreAI
 import Foundation
 import MLX
@@ -33,12 +33,12 @@ struct Taught {
 }
 
 extension D1 {
-    /// Whether this model can learn: the Neural Engine export in 4 pieces (layers 0...12 are its first two).
-    public var canTeach: Bool { fns.count == 4 }
+    /// Whether this model can learn: the Neural Engine export in 4 pieces (layers 0...12 are its first two), or MLX.
+    public var canTeach: Bool { fns.count == 4 || compute == .mlx }
     public var hasTop: Bool { top != nil }
     public var isTaught: Bool { taught != nil }
 
-    /// Loads the top layers' weights (TopWeights.fetch), once.
+    /// Loads the top layers' weights (TopWeights.fetch), once (.mlx has them already).
     public func loadTop(_ url: URL) throws {
         if top == nil {
             Memory.cacheLimit = 256 << 20
@@ -49,7 +49,7 @@ extension D1 {
     /// The LoRA on or off for the next decisions (after Teach).
     public func setLoRA(_ on: Bool) { loraOn = on }
 
-    /// Forgets what was taught: back to the default questions, all on Core AI.
+    /// Forgets what was taught: back to the default questions, as before.
     public func forget() {
         taught = nil
         Memory.clearCache()
@@ -61,9 +61,10 @@ extension D1 {
         return teachSet!
     }
 
-    /// Layers 0...12 on the Neural Engine: the stream [T, D] at its true scale, fp16, for one picture's pixels.
-    func stream(_ px: [Float], _ set: PromptSet) async throws -> MLXArray {
-        guard canTeach else { throw D1Error("Teach needs the Neural Engine model (4 pieces)") }
+    /// Layers 0...12 on the Neural Engine (or MLX): the stream [T, D] at its true scale, fp16, for one picture's pixels.
+    func stream(_ px: [Float], _ set: PromptSet, _ p: Top.Prompt) async throws -> MLXArray {
+        guard canTeach else { throw D1Error("Teach needs the Neural Engine model (4 pieces) or MLX") }
+        if compute == .mlx { return top!.stream(px, height: layout.height, width: layout.width, p) }
         func take(_ o: inout InferenceFunction.Outputs) throws -> NDArray {
             guard let a = o.remove("x")?.ndArray else { throw D1Error("the model gave no x") }
             return a
@@ -89,19 +90,20 @@ extension D1 {
         return s
     }
 
-    func decideTaught(_ px: [Float], _ t: Taught, start: Date) async throws -> Decision {
+    /// To layer 12 (stream), then MLX 13...23: after Teach (`lora`), or every decision with .mlx.
+    func decideTop(_ px: [Float], _ set: PromptSet, _ p: Top.Prompt, lora: Top.LoRA?, start: Date) async throws -> Decision {
         guard let top else { throw D1Error("the top layers are not loaded") }
         let t1 = Date()
-        let x = try await stream(px, t.set)
+        let x = try await stream(px, set, p)
         let t2 = Date()
-        let logits = top.paddedLogits(x, t.prompt, lora: loraOn ? t.lora : nil, rows: t.set.layout.rows)
+        let logits = top.paddedLogits(x, p, lora: loraOn ? lora : nil, rows: set.layout.rows)
         let t3 = Date()
-        let answers = t.set.layout.readout(logits)
+        let answers = set.layout.readout(logits)
         let ms = Date().timeIntervalSince(start) * 1000
-        if D1.timing { print(String(format: "d1 taught (ms): pixels %.0f | Neural Engine 0-12 %.0f | MLX 13-23 %.0f | readout %.0f | total %.0f",
-                                    t1.timeIntervalSince(start) * 1000, t2.timeIntervalSince(t1) * 1000, t3.timeIntervalSince(t2) * 1000,
-                                    Date().timeIntervalSince(t3) * 1000, ms)) }
-        return Decision(answers: answers, ms: ms, inputTokens: t.set.layout.inputTokens, lora: loraOn)
+        if D1.timing { print(String(format: "d1 MLX (ms): pixels %.0f | %@ 0-12 %.0f | MLX 13-23 %.0f | readout %.0f | total %.0f",
+                                    t1.timeIntervalSince(start) * 1000, compute == .mlx ? "MLX" : "Neural Engine", t2.timeIntervalSince(t1) * 1000,
+                                    t3.timeIntervalSince(t2) * 1000, Date().timeIntervalSince(t3) * 1000, ms)) }
+        return Decision(answers: answers, ms: ms, inputTokens: set.layout.inputTokens, lora: lora.map { _ in loraOn })
     }
 
     /// Trains a LoRA from frames with the thing (`positives`) and without (`negatives`), each Frame.pixels' output; at
@@ -113,7 +115,7 @@ extension D1 {
         guard positives.count >= 2, negatives.count >= 2 else { throw D1Error("need at least 2 frames with it and 2 without") }
         let set = try questionSet(mode)
         let layout = set.layout
-        let prompt = Top.prompt(layout: layout, attend: set.raw["attend"]!, head: set.raw["head"]!)
+        let prompt = Top.prompt(set)
         func question(_ n: String) throws -> Layout.Question {
             guard let q = layout.questions.first(where: { $0.name == n }) else { throw D1Error("no question \(n)") }
             return q
@@ -146,7 +148,7 @@ extension D1 {
         var boxed = 0
         let all = positives.map { ($0, true) } + negatives.map { ($0, false) }
         for (n, (px, positive)) in all.enumerated() {
-            let x = try await stream(px, set)
+            let x = try await stream(px, set, prompt)
             var goals = [Goal(slot: main.slots[0], gold: positive ? target : (mode == .newThing ? 1 : nil),
                               not: positive || mode == .newThing ? nil : others, soft: nil, weight: 1)]
             if let box {

@@ -2,6 +2,7 @@
 //   cd ios/D1Kit && TEST_RUNNER_D1_MODEL=$PWD/../../coreai/out/d1_ane_prompt_split_fp16 \
 //     xcodebuild test -scheme D1Kit -destination platform=macOS -configuration Release ENABLE_TESTABILITY=YES      # MLX needs xcodebuild (its Metal shaders), not swift test
 // The top layers' weights download once (0.7 GB, TopWeights.fetch) to coreai/out/d1_top_8bit.safetensors, or D1_TOP.
+// TEST_RUNNER_D1_MLX=<LiquidAI/d1-2B-MLX-8bit's model.safetensors> runs them on the .mlx backend too (layers 0...12 in MLX).
 import CoreGraphics
 import Foundation
 import Testing
@@ -21,7 +22,11 @@ func topWeights() async throws -> URL {
     return url
 }
 
-func teachD1() async throws -> D1 {
+/// The backends Teach runs on here: the Neural Engine with D1_MODEL, MLX with D1_MLX.
+let teachBackends: [D1.Compute] = (env["D1_MODEL"] != nil ? [.neuralEngine] : []) + (env["D1_MLX"] != nil ? [.mlx] : [])
+
+func teachD1(_ c: D1.Compute) async throws -> D1 {
+    if c == .mlx { return try await D1(model: URL(fileURLWithPath: env["D1_MLX"]!), compute: .mlx) }
     let d1 = try await D1(model: URL(fileURLWithPath: env["D1_MODEL"]!), compute: .neuralEngine)
     try await d1.loadTop(try await topWeights())
     return d1
@@ -31,8 +36,8 @@ extension D1 {
     /// The answers with nothing taught but through the taught path (Neural Engine to layer 12, then MLX, no LoRA).
     func untaught(_ image: CGImage, _ mode: TeachMode) async throws -> Answers {
         let set = try questionSet(mode)
-        let p = Top.prompt(layout: set.layout, attend: set.raw["attend"]!, head: set.raw["head"]!)
-        let x = try await stream(Frame.pixels(image), set)
+        let p = Top.prompt(set)
+        let x = try await stream(Frame.pixels(image), set, p)
         return set.layout.readout(top!.paddedLogits(x, p, lora: nil, rows: set.layout.rows))
     }
 }
@@ -51,10 +56,10 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
     img.cropping(to: CGRect(x: x * Double(img.width), y: y * Double(img.height), width: w * Double(img.width), height: h * Double(img.height)))!
 }
 
-/// With nothing taught, Neural Engine (layers 0...12) + MLX (13...23, 8-bit) gives MLX's own answers: the default questions
+/// With nothing taught, Neural Engine (or MLX) layers 0...12 + MLX (13...23, 8-bit) gives MLX's own answers: the default questions
 /// on the parity frames and TEACH on the teach frames (same choices, probabilities within 0.05, box edges within 0.03).
-@Test(.enabled(if: env["D1_MODEL"] != nil)) func taughtPathMatchesMlx() async throws {
-    let d1 = try await teachD1()
+@Test(arguments: teachBackends) func taughtPathMatchesMlx(_ backend: D1.Compute) async throws {
+    let d1 = try await teachD1(backend)
     let base = TeachMode.sharpen(question: "hand", choice: "ok")  // any sharpen: the default questions
     var cases: [(String, TeachMode, [String: Want])] = try load().map { ($0.name, base, $0.mlx) }
     let teach = try JSONDecoder().decode([TeachFixture].self, from: Data(contentsOf: fixtures.appendingPathComponent("teach.json")))
@@ -72,7 +77,7 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
                 } when: { abs(w.found! - 0.5) < 0.1 }
                 if let bb = b.box, let ww = w.box {
                     let e = edges(bb).map { abs($0.value - ww[$0.key]!) }.max()!
-                    #expect(e <= 0.04, "\(name) \(q) edge \(e)")  // two weight sets (fp16 to layer 12, 8-bit above): an unsure edge moves a bin
+                    #expect(e <= (backend == .mlx ? 0.03 : 0.04), "\(name) \(q) edge \(e)")  // NE: two weight sets (fp16 to layer 12, 8-bit above), an unsure edge moves a bin
                 }
             } else {
                 let c = try #require(got.choices[q])
@@ -81,7 +86,7 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
                 line += " | \(q) \(w.type == "noul" ? "yes" : c.choice) \(String(format: "%.2f", p)) (MLX \(String(format: "%.2f", wp)))"
                 if w.type != "noul" { #expect(c.choice == w.choice, "\(name) \(q)") }
                 withKnownIssue("Neural Engine on a uniform gray frame", isIntermittent: true) { #expect(abs(p - wp) <= 0.05, "\(name) \(q) p \(p) vs \(wp)") }
-                    when: { name == "blank_gray" }
+                    when: { backend == .neuralEngine && name == "blank_gray" }
             }
         }
         print(line)
@@ -90,8 +95,8 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
 
 /// Teach a new thing: the robot (held up or not, base d1 says no) is it, people and other things are not. After training,
 /// LoRA on: yes on the robot frames, no on the others; LoRA off: base d1 again.
-@Test(.enabled(if: env["D1_MODEL"] != nil)) func teachLearnsANewThing() async throws {
-    let d1 = try await teachD1()
+@Test(arguments: teachBackends) func teachLearnsANewThing(_ backend: D1.Compute) async throws {
+    let d1 = try await teachD1(backend)
     let robot = image("teach_reachy")
     let pos = [robot, flipped(robot), crop(robot, 0, 0, 0.85, 0.85), crop(robot, 0.15, 0.1, 0.85, 0.9)]
     let neg = ["teach_ivan", "teach_lux", "teach_yournal", "teach_mlx-learn"].map(image)
@@ -123,8 +128,8 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
 }
 
 /// Sharpen a choice: frames of the person in the screenshot (smiling) taught as "surprised", others not.
-@Test(.enabled(if: env["D1_MODEL"] != nil)) func teachSharpensAChoice() async throws {
-    let d1 = try await teachD1()
+@Test(arguments: teachBackends) func teachSharpensAChoice(_ backend: D1.Compute) async throws {
+    let d1 = try await teachD1(backend)
     let pos = ["screenshot", "screenshot_flip", "screenshot_center60"].map(image)
     let neg = ["ivan", "blank_gray", "teach_lux"].map(image)
     let r = try await d1.teach(.sharpen(question: "face", choice: "surprised"), positives: pos.map { Frame.pixels($0) }, negatives: neg.map { Frame.pixels($0) })
@@ -138,8 +143,8 @@ func crop(_ img: CGImage, _ x: Double, _ y: Double, _ w: Double, _ h: Double) ->
 
 /// Teach a held-up thing base d1 already boxes (yournal): every positive frame boxed, the box learned where base d1 put
 /// it (edges within 0.05 with the LoRA on), and nothing found on the other pictures.
-@Test(.enabled(if: env["D1_MODEL"] != nil)) func teachLearnsAHeldThingWithItsBox() async throws {
-    let d1 = try await teachD1()
+@Test(arguments: teachBackends) func teachLearnsAHeldThingWithItsBox(_ backend: D1.Compute) async throws {
+    let d1 = try await teachD1(backend)
     let held = image("teach_yournal")
     let pos = [held, crop(held, 0, 0, 0.9, 0.9), crop(held, 0.1, 0.1, 0.9, 0.9)]
     let neg = ["teach_ivan", "teach_lux", "teach_reachy", "teach_mlx-learn"].map(image)

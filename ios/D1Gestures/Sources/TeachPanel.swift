@@ -1,6 +1,6 @@
 // Teach d1 on the device, as the Mac page's "Teach d1 live": capture frames with the thing and without it, train a LoRA on
 // d1's top 11 layers on the GPU (D1Kit Teach), then switch it on and off live. Needs the Neural Engine model (its first
-// pieces give the stream the training starts from) and the trainable layers (0.7 GB, downloaded once).
+// pieces give the stream the training starts from) and the trainable layers (0.7 GB, downloaded once), or MLX (has both).
 import D1Kit
 import SwiftUI
 
@@ -14,7 +14,8 @@ struct TeachError: LocalizedError {
 extension Live {
     /// The trainable layers: downloaded the first time, then loaded into the model.
     func prepareTeach() async {
-        guard !topReady, topProgress == nil, let m = d1, compute == .neuralEngine else { return }
+        guard !topReady, topProgress == nil, let m = d1, compute != .gpu else { return }
+        if compute == .mlx { topReady = true; return }  // the whole model is in MLX already
         do {
             if !FileManager.default.fileExists(atPath: Models.top.path) {
                 topProgress = 0
@@ -89,7 +90,7 @@ extension Live {
         await d1?.setLoRA(loraOn)
     }
 
-    /// Back to the default questions on Core AI alone; the frames go too.
+    /// Back to the default questions, nothing taught; the frames go too.
     func resetTeach() async {
         await d1?.forget()
         taught = false; taughtName = nil; loraOn = true
@@ -106,8 +107,8 @@ struct TeachPanel: View {
     var body: some View {
         DisclosureGroup(isExpanded: $open) {
             VStack(alignment: .leading, spacing: 10) {
-                if live.compute != .neuralEngine {
-                    Text("Teach runs on the Neural Engine model (its first layers feed the training).").font(.caption).foregroundStyle(.secondary)
+                if live.compute == .gpu {
+                    Text("Teach runs on the Neural Engine model (its first layers feed the training) or MLX.").font(.caption).foregroundStyle(.secondary)
                     Button("Switch to the Neural Engine") { Task { await live.select(.neuralEngine) } }
                 } else if !live.topReady {
                     if let p = live.topProgress {
@@ -128,7 +129,7 @@ struct TeachPanel: View {
                 Text(live.taught ? live.teachStatus : "a LoRA trained here, on this device").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
-        .task(id: open && live.d1 != nil && live.compute == .neuralEngine) {  // on opening, and once a switched model is ready
+        .task(id: open && live.d1 != nil && live.compute != .gpu) {  // on opening, and once a switched model is ready
             if open { await live.prepareTeach() }
         }
         .padding(10).background(Color.white.opacity(0.05), in: .rect(cornerRadius: 12))

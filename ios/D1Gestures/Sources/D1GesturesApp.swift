@@ -1,5 +1,5 @@
 // d1 gestures on iPhone and iPad: the front camera in, hand gesture and facial expression out, with d1-2B (Liquid AI)
-// on Core AI, the Neural Engine or the GPU. Everything stays on the device.
+// on Core AI (the Neural Engine or the GPU) or on MLX (the GPU). Everything stays on the device.
 import D1Kit
 import SwiftUI
 
@@ -19,7 +19,7 @@ let FACE = ["smile": "🙂 Smile", "sad": "🙁 Sad", "surprised": "😮 Surpris
 
 @MainActor @Observable
 final class Live {
-    var compute: D1.Compute = ProcessInfo.processInfo.environment["D1_COMPUTE"] == "gpu" ? .gpu : .neuralEngine  // env: debugging
+    var compute = D1.Compute(rawValue: ProcessInfo.processInfo.environment["D1_COMPUTE"] ?? "") ?? .neuralEngine  // env: debugging
     var status = "Starting…" {
         didSet { if ProcessInfo.processInfo.environment["D1_TIMING"] != nil, !status.hasPrefix("Downloading") { print("d1 status: \(status)") } }
     }
@@ -90,7 +90,7 @@ final class Live {
                 }
             }
             guard c == compute else { return }
-            status = c == .neuralEngine ? "Preparing the Neural Engine: a few minutes the first time and after an iOS update, then seconds…" : "Preparing the GPU…"
+            status = c == .neuralEngine ? "Preparing the Neural Engine: a few minutes the first time and after an iOS update, then seconds…" : "Preparing the \(c.label)…"
             preparing = true
             defer { preparing = false }
             let t = Date()
@@ -137,7 +137,7 @@ final class Live {
 }
 
 extension D1.Compute {
-    var label: String { self == .gpu ? "GPU" : "Neural Engine" }
+    var label: String { self == .mlx ? "MLX GPU" : self == .gpu ? "GPU" : "Neural Engine" }
 }
 
 struct ContentView: View {
@@ -251,7 +251,7 @@ struct Side: View {
             if let name = live.taughtName { thing(name, a?.choices["thing"]) }
             HStack {
                 Picker("Backend", selection: Binding(get: { live.compute }, set: { c in Task { await live.select(c) } })) {
-                    ForEach(D1.Compute.allCases, id: \.self) { Text("Core AI " + $0.label).tag($0) }
+                    ForEach(D1.Compute.allCases, id: \.self) { Text($0 == .gpu ? "Core AI GPU" : $0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if live.taught {  // the LoRA live, a 0 ms switch: compare with and without
@@ -261,7 +261,7 @@ struct Side: View {
             }
             TeachPanel(live: live)
             Text(live.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("d1-2B by Liquid AI, on Core AI. Frames never leave this device.").font(.caption2).foregroundStyle(.tertiary)
+            Text("d1-2B by Liquid AI, on Core AI or MLX. Frames never leave this device.").font(.caption2).foregroundStyle(.tertiary)
         }
     }
 
@@ -333,7 +333,7 @@ struct Stats: View {
             }
             GridRow {
                 tile("input tokens", live.decision.map { "\($0.inputTokens)" } ?? (live.inputTokens > 0 ? "\(live.inputTokens)" : nil))
-                tile("running on", live.decision.map { d in d.lora.map { "NE + GPU" + ($0 ? " · LoRA" : "") } ?? live.compute.label })
+                tile("running on", live.decision.map { d in d.lora.map { (live.compute == .mlx ? "MLX GPU" : "NE + GPU") + ($0 ? " · LoRA" : "") } ?? live.compute.label })
             }
         }
     }
